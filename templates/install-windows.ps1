@@ -118,7 +118,9 @@ try {
       }
     } catch { }
   }
-  $rd = "$env:ProgramFiles\RustDesk\rustdesk.exe"
+  # Native Program Files even from a 32-bit PowerShell (where $env:ProgramFiles is the x86 folder).
+  $pf = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+  $rd = "$pf\RustDesk\rustdesk.exe"
   # An existing RustDesk service running from somewhere else would keep running the old copy and settings.
   $svc = Get-CimInstance Win32_Service -Filter "Name='RustDesk'" -ErrorAction SilentlyContinue
   if ($svc -and $svc.PathName -notlike "*$rd*") { throw "RustDesk is already installed in an unusual place ($($svc.PathName)). Tell __HELPER__." }
@@ -195,7 +197,7 @@ try {
       # Windows caches icons by path, so the file name carries a hash of the icon: a new icon gets a new path.
       $icob = [Convert]::FromBase64String($P.ICON_B64)
       $icoh = (Get-FileHash -InputStream ([IO.MemoryStream]::new($icob)) -Algorithm SHA256).Hash.Substring(0, 8).ToLower()
-      $ico = "$env:ProgramFiles\RustDesk\$($P.BRAND)-support-$icoh.ico"
+      $ico = "$pf\RustDesk\$($P.BRAND)-support-$icoh.ico"
       [IO.File]::WriteAllBytes($ico, $icob)
       $shell = New-Object -ComObject WScript.Shell
       foreach ($dir in "$env:PUBLIC\Desktop", "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\RustDesk") {
@@ -216,9 +218,11 @@ try {
   if ($mode -eq 'embedded' -and $env:RDSELF) {
     try {
       $cmdpid = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
-      $del = "Wait-Process -Id $cmdpid -ErrorAction SilentlyContinue; Remove-Item -LiteralPath '$($env:RDSELF -replace "'", "''")' -Force -ErrorAction SilentlyContinue"
+      $f = $env:RDSELF -replace "'", "''"
+      # Retries a few times in case something (antivirus, an open preview) briefly holds the file.
+      $del = "Wait-Process -Id $cmdpid -ErrorAction SilentlyContinue; for (`$i = 0; `$i -lt 10 -and (Test-Path -LiteralPath '$f'); `$i++) { Remove-Item -LiteralPath '$f' -Force -ErrorAction SilentlyContinue; Start-Sleep 3 }"
       Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-EncodedCommand', ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($del)))
-      Write-Host '(This setup file deletes itself when you close this window. You will not need it again.)'
+      Write-Host '(This setup file should delete itself when you close this window. If it is still in Downloads afterwards, delete it - you will not need it again.)'
     } catch { Write-Host '(Please delete this setup file from Downloads now. You will not need it again.)' -ForegroundColor Yellow }
   }
   Write-Host 'You can close this window now.'

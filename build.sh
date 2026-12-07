@@ -109,8 +109,12 @@ chmod +x "dist/$1/install-unix.sh"
 # cmd.exe wants CRLF; the launcher's last line is the #__PS__ marker the PowerShell part is cut at.
 # Embedded password: a "rem RDPW=" line in the launcher part, which the PowerShell script reads from the file at
 # run time, so it is never part of the script text PowerShell may log. The standalone .ps1 can't carry it.
-sed -e "s|__TITLE__|$title|" -e "${pwb64:+/^#__PS__\$/i rem RDPW=$pwb64}" "$tool/templates/launcher.cmd" |
-  cat - "dist/$1/install-windows.ps1" | sed 's/$/\r/' > "dist/$1/Install-RustDesk-Windows.cmd"
+# Built with bash builtins only, so the password never appears in any process's command line.
+{ while IFS= read -r line; do
+    [ "$line" != "#__PS__" ] || [ -z "$pwb64" ] || printf 'rem RDPW=%s\n' "$pwb64"
+    printf '%s\n' "${line//__TITLE__/$title}"
+  done < "$tool/templates/launcher.cmd"
+  cat "dist/$1/install-windows.ps1"; } | sed 's/$/\r/' > "dist/$1/Install-RustDesk-Windows.cmd"
 [ "$access" != embedded ] || rm -f "dist/$1/install-windows.ps1"
 # Embedded-password installers carry a readable password: owner-only on disk.
 [ "$access" != embedded ] || chmod 600 "dist/$1/install-unix.sh" "dist/$1/Install-RustDesk-Windows.cmd"
