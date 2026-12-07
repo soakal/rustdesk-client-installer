@@ -4,6 +4,8 @@
 #Requires -RunAsAdministrator
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# Windows 10's PowerShell 5.1 can default to TLS 1.0/1.1, which GitHub refuses.
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 $P = @'
 __PROFILE__
@@ -34,12 +36,18 @@ try {
     Write-Host $bar -ForegroundColor $P.CONSOLE_COLOR
   }
   Write-Host 'This sets up RustDesk so __HELPER__ can help you with this computer. It takes a few minutes.'
-  $click = $P.ACCESS -eq 'click'
+  # ACCESS: password (passphrase-locked password, also the default when unset), click (no password; each
+  # connection is accepted by a click here), embedded (password stored in this file; no passphrase).
+  $mode = $P.ACCESS
+  $click = $mode -eq 'click'
   if ($click) {
     # No secrets in this installer. A random password nobody knows (also replacing any older known one);
     # it only lets us confirm the service took the settings. Connections must be accepted by a click.
     $rb = [byte[]]::new(24); [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($rb)
     $pw = [Convert]::ToBase64String($rb) -replace '[+/=]', 'x'
+    $pass = $null
+  } elseif ($mode -eq 'embedded') {
+    $pw = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($P.PASSWORD_B64))
     $pass = $null
   } else {
     Say 'First, the unlock passphrase'
@@ -58,7 +66,7 @@ try {
     $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
     if (-not (Test-Path $ts)) {
       $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
-      Invoke-WebRequest "https://pkgs.tailscale.com/stable/tailscale-setup-latest-$arch.msi" -OutFile "$tmp\ts.msi"
+      Invoke-WebRequest -UseBasicParsing "https://pkgs.tailscale.com/stable/tailscale-setup-latest-$arch.msi" -OutFile "$tmp\ts.msi"
       # "latest" has no fixed hash, so check it is really signed by Tailscale before running it as admin.
       $sig = Get-AuthenticodeSignature "$tmp\ts.msi"
       if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(^|, )O="?Tailscale Inc\.?"?(,|$)') { throw 'The Tailscale download did not pass its safety check. Try again later.' }
@@ -87,18 +95,37 @@ try {
   $pass = $null   # every secret is decrypted by now
 
   # --- RustDesk ---
-  Say 'Downloading and installing RustDesk (about a minute). A RustDesk window may pop up - leave it alone.'
   $rdarch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64' } else { 'x86_64' }
-  Invoke-WebRequest "https://github.com/rustdesk/rustdesk/releases/download/$ver/rustdesk-$ver-$rdarch.exe" -OutFile "$tmp\rd.exe"
   $want = if ($rdarch -eq 'aarch64') { $P.SHA_EXE_ARM64 } else { $P.SHA_EXE_X64 }
-  if (-not $want -or (Get-FileHash "$tmp\rd.exe" -Algorithm SHA256).Hash -ne $want) { throw 'The RustDesk download did not pass its safety check. Try again later.' }
-  # No -Wait: the installer leaves RustDesk running, so -Wait would never return.
-  Start-Process "$tmp\rd.exe" -ArgumentList '--silent-install'
+  # UPGRADE=latest: use the newest RustDesk release, checked against the SHA-256 GitHub publishes for it.
+  # Any problem (offline, rate limit, odd tag, no digest) quietly keeps the version stamped in at build time.
+  if ($P.UPGRADE -eq 'latest') {
+    try {
+      $rel = Invoke-RestMethod -UseBasicParsing -TimeoutSec 20 -Headers @{ 'User-Agent' = 'rustdesk-client-installer' } 'https://api.github.com/repos/rustdesk/rustdesk/releases/latest'
+      $tag = [string]$rel.tag_name
+      $asset = @($rel.assets | Where-Object { $_.name -eq "rustdesk-$tag-$rdarch.exe" })
+      if ($tag -match '^\d+(\.\d+){1,3}$' -and $asset.Count -eq 1 -and [string]$asset[0].digest -match '^sha256:([0-9a-fA-F]{64})$' -and [version]$tag -gt [version]$ver) {
+        $ver = $tag; $want = $Matches[1]
+      }
+    } catch { }
+  }
   $rd = "$env:ProgramFiles\RustDesk\rustdesk.exe"
-  # Wait for this version, not just any rustdesk.exe: an upgrade starts with the old one already there.
-  $ok = { (Test-Path $rd) -and (Get-Item $rd).VersionInfo.ProductVersion -match "^$([regex]::Escape($ver))(\+|$)" }
-  for ($i = 0; $i -lt 60 -and -not (& $ok); $i++) { Start-Sleep 2 }
-  if (-not (& $ok)) { throw "RustDesk $ver install did not finish in 2 minutes" }
+  # Installed version without the "+build" suffix; anything unreadable counts as "needs installing".
+  $have = $null
+  if (Test-Path $rd) { try { $have = [version](((Get-Item $rd).VersionInfo.ProductVersion -split '\+')[0]) } catch { } }
+  if ($have -and $have -ge [version]$ver) {
+    Say "RustDesk $have is already installed and up to date - only updating its settings."
+  } else {
+    Say $(if ($have) { "Updating RustDesk $have to $ver (about a minute). A RustDesk window may pop up - leave it alone." } else { 'Downloading and installing RustDesk (about a minute). A RustDesk window may pop up - leave it alone.' })
+    Invoke-WebRequest -UseBasicParsing "https://github.com/rustdesk/rustdesk/releases/download/$ver/rustdesk-$ver-$rdarch.exe" -OutFile "$tmp\rd.exe"
+    if (-not $want -or (Get-FileHash "$tmp\rd.exe" -Algorithm SHA256).Hash -ne $want) { throw 'The RustDesk download did not pass its safety check. Try again later.' }
+    # No -Wait: the installer leaves RustDesk running, so -Wait would never return.
+    Start-Process "$tmp\rd.exe" -ArgumentList '--silent-install'
+    # Wait for this version, not just any rustdesk.exe: an upgrade starts with the old one already there.
+    $ok = { (Test-Path $rd) -and (Get-Item $rd).VersionInfo.ProductVersion -match "^$([regex]::Escape($ver))(\+|$)" }
+    for ($i = 0; $i -lt 60 -and -not (& $ok); $i++) { Start-Sleep 2 }
+    if (-not (& $ok)) { throw "RustDesk $ver install did not finish in 2 minutes" }
+  }
   if (-not (Get-Service RustDesk -ErrorAction SilentlyContinue)) { & $rd --install-service | Out-Null; Start-Sleep 5 }
   Say 'Applying settings'
   # RustDesk exits 0 even when a setting fails. Only "Done!" proves the password reached the running service,
@@ -113,12 +140,20 @@ try {
   if ($out -notmatch 'Done!') { throw "RustDesk did not take its settings: $out" }
   # Blank = clear, so switching to a profile with public servers or no key drops the old values. Silent = success.
   # '""' because Windows PowerShell drops a plain '' argument.
-  # approve-mode: 'click' = only accepted by a click on this computer; blank = RustDesk's default (password or click).
-  foreach ($o in @{ 'custom-rendezvous-server' = $P.ID_SERVER; 'relay-server' = $P.RELAY_SERVER; 'key' = $P.KEY; 'approve-mode' = $(if ($click) { 'click' } else { '' }) }.GetEnumerator()) {
+  # approve-mode first: 'click' = only a click on this computer lets anyone in; blank = RustDesk's default
+  # (password or click). Profiles without ACCESS leave whatever this computer already has.
+  $opts = [ordered]@{}
+  if ($mode) { $opts['approve-mode'] = $(if ($click) { 'click' } else { '' }) }
+  $opts['custom-rendezvous-server'] = $P.ID_SERVER; $opts['relay-server'] = $P.RELAY_SERVER; $opts['key'] = $P.KEY
+  foreach ($o in $opts.GetEnumerator()) {
     $out = & $rd --option $o.Key $(if ($o.Value) { $o.Value } else { '""' }) | Out-String
     if ($LASTEXITCODE -or $out.Trim()) { throw "RustDesk did not take setting $($o.Key): $out" }
-    # Read it back too: RustDesk can drop a write without saying so.
-    $got = (& $rd --option $o.Key | Out-String).Trim()
+    # Read it back too: RustDesk can drop a write without saying so, and can lag a moment after a change.
+    for ($r = 0; $r -lt 5; $r++) {
+      $got = (& $rd --option $o.Key | Out-String).Trim()
+      if (-not $LASTEXITCODE -and $got -ceq "$($o.Value)") { break }
+      Start-Sleep 1
+    }
     if ($LASTEXITCODE -or $got -cne "$($o.Value)") { throw "RustDesk did not keep setting $($o.Key)" }
   }
   # Ask the service once more: if it stopped answering mid-way, the options above went to a local file instead.
@@ -131,8 +166,11 @@ try {
   # Branded shortcut last (RustDesk's own installer writes its shortcuts asynchronously) and never fatal.
   if ($P.ICON_B64) {
     try {
-      $ico = "$env:ProgramFiles\RustDesk\$($P.BRAND)-support-v2.ico"   # one file per brand; bump vN when the icon changes: Windows caches icons by path
-      [IO.File]::WriteAllBytes($ico, [Convert]::FromBase64String($P.ICON_B64))
+      # Windows caches icons by path, so the file name carries a hash of the icon: a new icon gets a new path.
+      $icob = [Convert]::FromBase64String($P.ICON_B64)
+      $icoh = (Get-FileHash -InputStream ([IO.MemoryStream]::new($icob)) -Algorithm SHA256).Hash.Substring(0, 8).ToLower()
+      $ico = "$env:ProgramFiles\RustDesk\$($P.BRAND)-support-$icoh.ico"
+      [IO.File]::WriteAllBytes($ico, $icob)
       $shell = New-Object -ComObject WScript.Shell
       foreach ($dir in "$env:PUBLIC\Desktop", "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\RustDesk") {
         if (-not (Test-Path $dir)) { continue }

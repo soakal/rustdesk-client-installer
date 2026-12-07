@@ -26,11 +26,16 @@ if [ -n "$BRAND_NAME" ]; then
 fi
 echo "This sets up RustDesk so __HELPER__ can help you with this computer. It takes a few minutes."
 ACCESS=$(get ACCESS); TS_MODE=$(get TAILSCALE); TSKEY=
+# ACCESS: password (passphrase-locked, also the default when unset), click (no password; each connection is
+# accepted by a click here), embedded (password stored in this file; no passphrase).
 if [ "$ACCESS" = click ]; then
   # No secrets in this installer. A random password nobody knows (also replacing any older known one);
   # it only lets us confirm the service took the settings. Connections must be accepted by a click.
   PW=$(head -c 24 /dev/urandom | base64 | tr '+/=' xxx)
   APPROVE=click
+elif [ "$ACCESS" = embedded ]; then
+  PW=$(get PASSWORD_B64 | base64 -d)
+  APPROVE=
 else
   say "First, the unlock passphrase"
   # RD_UNLOCK in the environment skips the prompt (unattended/RMM use, run as root: sudo drops it).
@@ -147,12 +152,17 @@ case $out in *Done!*) ;; *)
   exit 1;; esac
 # Blank = clear, so switching to a profile with public servers or no key drops the old values. Silent = success.
 # Read each one back too: RustDesk can drop a write without saying so.
-# approve-mode: click = only accepted by a click on this computer; blank = RustDesk's default (password or click).
-for opt in custom-rendezvous-server:ID_SERVER relay-server:RELAY_SERVER key:KEY approve-mode:; do
+# approve-mode first: click = only a click on this computer lets anyone in; blank = RustDesk's default
+# (password or click). Profiles without ACCESS leave whatever this computer already has.
+opts="custom-rendezvous-server:ID_SERVER relay-server:RELAY_SERVER key:KEY"
+[ -z "$ACCESS" ] || opts="approve-mode: $opts"
+for opt in $opts; do
   k=${opt%%:*}; if [ "$k" = approve-mode ]; then v=$APPROVE; else v=$(get "${opt#*:}"); fi
   # stdout only: its messages are println, stderr may carry GTK/loader noise
-  out=$("$rd" --option "$k" "$v" 2>/dev/null) && [ -z "$out" ] && got=$("$rd" --option "$k" 2>/dev/null) && [ "$got" = "$v" ] ||
-    { echo "${out:-RustDesk did not keep setting $k}" >&2; exit 1; }
+  out=$("$rd" --option "$k" "$v" 2>/dev/null) && [ -z "$out" ] || { echo "${out:-RustDesk did not take setting $k}" >&2; exit 1; }
+  # Read it back too: RustDesk can drop a write without saying so, and can lag a moment after a change.
+  for _ in 1 2 3 4 5; do got=$("$rd" --option "$k" 2>/dev/null) && [ "$got" = "$v" ] && break; sleep 1; done
+  [ "$got" = "$v" ] || { echo "RustDesk did not keep setting $k" >&2; exit 1; }
 done
 # Ask the service once more: if it stopped answering mid-way, the options above went to a local file instead.
 case $("$rd" --password "$PW" 2>&1 || true) in *Done!*) ;; *) echo "RustDesk stopped answering while taking its settings." >&2; exit 1;; esac

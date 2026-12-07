@@ -19,10 +19,11 @@ for os in windows linux mac; do
   python3 - "$tool/guides/$os.md" "$helper" "$title" "$access" > "$g/$os.md" <<'PY'
 import re, sys
 text, helper, title, access = open(sys.argv[1]).read(), sys.argv[2], sys.argv[3], sys.argv[4]
-# <!--pass--> blocks are only for password profiles, <!--click--> blocks only for ACCESS=click.
-drop, keep = ("pass", "click") if access == "click" else ("click", "pass")
-text = re.sub(rf"<!--{drop}-->\n.*?<!--/{drop}-->\n?", "", text, flags=re.S)
-text = re.sub(rf"<!--/?{keep}-->\n", "", text)
+# <!--pass--> blocks are only for passphrase (password) profiles, <!--click--> blocks only for ACCESS=click.
+# (ACCESS=embedded has no passphrase either, but no click step.)
+drops = {"click": ["pass"], "embedded": ["pass", "click"]}.get(access, ["click"])
+for tag in ("pass", "click"):
+    text = re.sub(rf"<!--{tag}-->\n.*?<!--/{tag}-->\n?", "", text, flags=re.S) if tag in drops else re.sub(rf"<!--/?{tag}-->\n", "", text)
 text = re.sub(r"\n{3,}", "\n\n", text).rstrip("\n") + "\n"   # a dropped block leaves an extra blank line
 # Renumber the steps left, and every "Step N" that points at one, so a dropped step leaves no gap.
 new = {old: str(i) for i, old in enumerate(re.findall(r"\*\*Step (\d+)\.", text), 1)}

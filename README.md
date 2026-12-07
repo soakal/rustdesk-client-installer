@@ -48,7 +48,9 @@ Just the guides (no passwords needed): `./guides.sh family [out-dir]`.
 | `TAILSCALE` | `key` (joins with the auth key), `login` (whoever opens the printed link approves the machine), `none` |
 | `HELPER` | Who the installer and guides say to contact (default `your support person`) |
 | `BRAND` | Folder in `brand-src/` (blank = plain) |
-| `ACCESS` | `password` (default): connect any time with the profile's password, unlocked by the passphrase at install. `click`: no password and no passphrase; each connection pops up on the computer and someone clicks **Accept**. Not with `TAILSCALE=key`. |
+| `ACCESS` | Unset (older profiles): like `password`, and RustDesk's accept mode on the computer is left alone. `password`: connect any time with the profile's password, unlocked by the passphrase at install; sets accept mode to RustDesk's default (password or click). `click`: no password and no passphrase; each connection pops up on the computer and someone clicks **Accept** (sets accept mode to click only and replaces any old password with a random unknown one). `embedded`: password or click, no passphrase; the password is stored **readable** in the installer (see `PASSWORD_ENV`). `click` and `embedded` can't be used with `TAILSCALE=key`. Set `click`/`embedded` by editing the profile. |
+| `PASSWORD_ENV` | `ACCESS=embedded` only: name of the environment variable holding the password at build time, e.g. `secret run RD_PW_FAMILY -- ./build.sh family`. The password never goes in the profile. Anyone with the built installer can read it, so send it privately; the built files are made owner-only. |
+| `UPGRADE` | Blank: install the profile's `VERSION`. `latest` (Windows only): at install time use the newest RustDesk release if it is newer than `VERSION`, checked against the SHA-256 GitHub publishes for it; if GitHub can't be reached, `VERSION` is used. On Windows, either way, an already-installed RustDesk that is as new or newer is left in place and only its settings and shortcut are updated (Linux/macOS always install `VERSION`). |
 | `PASSWORD_ENC`, `TS_AUTHKEY_ENC` | Written by `make.sh`. Never edit by hand. |
 
 Examples: `profiles/*.conf.example`.
