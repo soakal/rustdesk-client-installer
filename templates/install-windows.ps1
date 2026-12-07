@@ -34,11 +34,20 @@ try {
     Write-Host $bar -ForegroundColor $P.CONSOLE_COLOR
   }
   Write-Host 'This sets up RustDesk so __HELPER__ can help you with this computer. It takes a few minutes.'
-  Say 'First, the unlock passphrase'
-  # $env:RD_UNLOCK skips the prompt (unattended/RMM use).
-  $pass = if ($env:RD_UNLOCK) { $env:RD_UNLOCK } else { [Net.NetworkCredential]::new('', (Read-Host 'Type the passphrase __HELPER__ gave you (you will see * as you type), then press Enter' -AsSecureString)).Password }
-  Remove-Item Env:RD_UNLOCK -ErrorAction SilentlyContinue   # keep it out of child processes (Tailscale, msiexec, RustDesk)
-  $pw = Unlock $P.PASSWORD_ENC $pass
+  $click = $P.ACCESS -eq 'click'
+  if ($click) {
+    # No secrets in this installer. A random password nobody knows (also replacing any older known one);
+    # it only lets us confirm the service took the settings. Connections must be accepted by a click.
+    $rb = [byte[]]::new(24); [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($rb)
+    $pw = [Convert]::ToBase64String($rb) -replace '[+/=]', 'x'
+    $pass = $null
+  } else {
+    Say 'First, the unlock passphrase'
+    # $env:RD_UNLOCK skips the prompt (unattended/RMM use).
+    $pass = if ($env:RD_UNLOCK) { $env:RD_UNLOCK } else { [Net.NetworkCredential]::new('', (Read-Host 'Type the passphrase __HELPER__ gave you (you will see * as you type), then press Enter' -AsSecureString)).Password }
+    Remove-Item Env:RD_UNLOCK -ErrorAction SilentlyContinue   # keep it out of child processes (Tailscale, msiexec, RustDesk)
+    $pw = Unlock $P.PASSWORD_ENC $pass
+  }
   # Windows PowerShell mangles " and \ in native arguments, which would silently set a different password.
   if ($pw -match '["\\]') { throw 'The RustDesk password contains " or \, which Windows cannot pass to RustDesk. Ask __HELPER__ for a new installer.' }
   $ver = $P.VERSION
@@ -104,7 +113,8 @@ try {
   if ($out -notmatch 'Done!') { throw "RustDesk did not take its settings: $out" }
   # Blank = clear, so switching to a profile with public servers or no key drops the old values. Silent = success.
   # '""' because Windows PowerShell drops a plain '' argument.
-  foreach ($o in @{ 'custom-rendezvous-server' = $P.ID_SERVER; 'relay-server' = $P.RELAY_SERVER; 'key' = $P.KEY }.GetEnumerator()) {
+  # approve-mode: 'click' = only accepted by a click on this computer; blank = RustDesk's default (password or click).
+  foreach ($o in @{ 'custom-rendezvous-server' = $P.ID_SERVER; 'relay-server' = $P.RELAY_SERVER; 'key' = $P.KEY; 'approve-mode' = $(if ($click) { 'click' } else { '' }) }.GetEnumerator()) {
     $out = & $rd --option $o.Key $(if ($o.Value) { $o.Value } else { '""' }) | Out-String
     if ($LASTEXITCODE -or $out.Trim()) { throw "RustDesk did not take setting $($o.Key): $out" }
     # Read it back too: RustDesk can drop a write without saying so.
@@ -136,6 +146,7 @@ try {
   Write-Host '==================================================================' -ForegroundColor Green
   Write-Host "  ALL DONE. Tell __HELPER__ this number:  $id" -ForegroundColor Green
   Write-Host '==================================================================' -ForegroundColor Green
+  if ($click) { Write-Host 'When __HELPER__ connects, a RustDesk box pops up here: click Accept to let them in.' -ForegroundColor Green }
   Write-Host 'You can close this window now.'
 } catch {
   Write-Host ''

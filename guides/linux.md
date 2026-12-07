@@ -14,8 +14,10 @@ your support person.
 You need:
 
 - **The link** to the file. Clicking it downloads the file.
+<!--pass-->
 - **The passphrase.** Your support person tells you this by phone or in person. It is never in the message
   with the file. Capital letters matter. Write it down for the next 10 minutes, then throw the note away.
+<!--/pass-->
 - **The password you use to log in to this computer.**
 - About 10 minutes, and the computer connected to the internet.
 
@@ -49,10 +51,12 @@ even dots. That's normal.** Press **Enter**.
 
 ![Computer password. Nothing shows as you type](img/linux-4-password.png)
 
+<!--pass-->
 **Step 5. Type the passphrase.**
 It asks for *the passphrase your support person gave you*. Type it. Again nothing shows. Press **Enter**.
 
 ![The passphrase. Nothing shows as you type](img/linux-5-passphrase.png)
+<!--/pass-->
 
 **Step 6. Wait.**
 Text scrolls for a few minutes. Leave it alone until it stops.
@@ -69,13 +73,20 @@ Leave the computer on, awake and logged in when your support person is going to 
 
 ![In your list of apps](img/linux-8-apps.png)
 
+<!--click-->
+**When your support person connects,** a RustDesk box pops up on this computer asking whether to let
+them in. Click **Accept**. Nobody can get in without that click, so someone needs to be at the computer.
+<!--/click-->
+
 ---
 
 ## If something goes wrong
 
+<!--pass-->
 **"That passphrase didn't work."**
 Press the **up arrow** key in Terminal and then **Enter** to run it again. Type the passphrase slowly.
 Capital letters matter. If it still fails, ask your support person to read it to you again.
+<!--/pass-->
 
 **"Sorry, try again."**
 That's your computer password, typed wrong. Type it again slowly.

@@ -12,8 +12,10 @@ your support person.
 You need:
 
 - **The link** to the file. Clicking it downloads the file.
+<!--pass-->
 - **The passphrase.** Your support person tells you this by phone or in person. It is never in the message
   with the file. Capital letters matter. Write it down for the next 10 minutes, then throw the note away.
+<!--/pass-->
 - About 10 minutes, and the computer connected to the internet.
 
 ---
@@ -43,11 +45,13 @@ A box asks *"Do you want to allow this app to make changes to your device?"* Cli
 
 ![Click Yes](img/win-4-yes.png)
 
+<!--pass-->
 **Step 5. Type the passphrase.**
 A black window asks for the passphrase. Type it. You'll see `*` instead of letters. That's normal.
 Press **Enter**.
 
 ![The passphrase box. You see stars, not letters](img/win-5-passphrase.png)
+<!--/pass-->
 
 **Step 6. Wait.**
 Text appears for 2 to 5 minutes. A **RustDesk** window may pop open on its own. Leave it alone.
@@ -66,15 +70,22 @@ inside). Leave the computer on and awake when your support person is going to he
 
 ![The new icon on your desktop](img/win-8-shortcut.png)
 
+<!--click-->
+**When your support person connects,** a RustDesk box pops up on this computer asking whether to let
+them in. Click **Accept**. Nobody can get in without that click, so someone needs to be at the computer.
+<!--/click-->
+
 ---
 
 ## If something goes wrong
 
+<!--pass-->
 **Red text: "That passphrase did not work".**
 You typed the passphrase wrong. Press any key to close, double-click the file again, and type it slowly.
 Capital letters matter. If it still fails, ask your support person to read it to you again.
 
 ![Wrong passphrase](img/win-err-passphrase.png)
+<!--/pass-->
 
 **Red text: "SOMETHING WENT WRONG" (anything else).**
 Take a photo of the whole window and send it to your support person. It's usually the internet: check

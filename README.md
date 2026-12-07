@@ -23,7 +23,9 @@ It asks for:
    Enter keeps the current one, `-` means RustDesk's public servers.
 2. RustDesk version (it suggests the newest release; Enter takes it) and Tailscale mode (`login` / `key` / `none`).
 3. Brand (a folder in `brand-src/`, or `none`) and who people should contact, e.g. `the IT desk`.
-4. The RustDesk password, a Tailscale auth key (key mode only), and the unlock passphrase (16+ characters).
+4. Access mode: `password` or `click` (click-to-accept, no secrets at all, nothing to type at install).
+5. The RustDesk password, a Tailscale auth key (key mode only), and the unlock passphrase (16+ characters).
+   Skipped for `click`.
 
 Output in `dist/family/`:
 
@@ -46,6 +48,7 @@ Just the guides (no passwords needed): `./guides.sh family [out-dir]`.
 | `TAILSCALE` | `key` (joins with the auth key), `login` (whoever opens the printed link approves the machine), `none` |
 | `HELPER` | Who the installer and guides say to contact (default `your support person`) |
 | `BRAND` | Folder in `brand-src/` (blank = plain) |
+| `ACCESS` | `password` (default): connect any time with the profile's password, unlocked by the passphrase at install. `click`: no password and no passphrase; each connection pops up on the computer and someone clicks **Accept**. Not with `TAILSCALE=key`. |
 | `PASSWORD_ENC`, `TS_AUTHKEY_ENC` | Written by `make.sh`. Never edit by hand. |
 
 Examples: `profiles/*.conf.example`.

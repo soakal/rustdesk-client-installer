@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # make.sh [name]: one-stop profile maker. Asks for the server config exported from RustDesk,
-# Tailscale mode, the RustDesk password and an unlock passphrase; writes profiles/<name>.conf
+# Tailscale mode, access mode, the RustDesk password and an unlock passphrase (not for ACCESS=click); writes profiles/<name>.conf
 # (secrets encrypted) and builds dist/<name>/ installers. Run it yourself: it prompts for secrets.
 set -euo pipefail
 export LC_ALL=C   # every character check below means plain ASCII, whatever the user's locale
@@ -75,6 +75,12 @@ if [ -n "$latest" ] && [ -n "$now" ] && [ "$latest" != "$now" ]; then
 fi
 ver=$(ask "RustDesk version${latest:+ (Enter = newest)}" "${latest:-${now:-1.5.0}}" '^[0-9.]+$' 'digits and dots only, e.g. 1.5.0')
 ts=$(ask "Tailscale (login/key/none)" "$(cur TAILSCALE | grep . || echo none)" '^(login|key|none)$' 'type login, key or none')
+# click: no password and no passphrase; someone at the computer clicks Accept for each connection.
+while :; do
+  access=$(ask "Access: password (connect any time) or click (they click Accept; no passphrase)" "$(cur ACCESS | grep . || echo password)" '^(password|click)$' 'type password or click')
+  [ "$access" = click ] && [ "$ts" = key ] || break
+  echo "  click can't be used with Tailscale key (the key needs a passphrase); type password, or rerun with login/none" >&2
+done
 brands=$(cd brand-src 2>/dev/null && ls -d */ 2>/dev/null | tr -d / | grep -E '^[a-z0-9-]+$' | tr '\n' / || true)
 while :; do
   brand=$(ask "Brand (${brands}none)" "$(cur BRAND | grep . || echo none)")
@@ -86,6 +92,8 @@ done
 # Same rule as build.sh: it lands inside quoted strings in the installers.
 helper=$(ask "Who people should contact (shown in the installer)" "$(cur HELPER | grep . || echo your support person)" '^[A-Za-z0-9 ._,-]+$' 'letters, digits, space . _ , - only')
 
+pwenc= tsenc=
+if [ "$access" = password ]; then
 while :; do
   pw=$(secret_twice "RustDesk password")
   # Windows PowerShell mangles these in the argument it hands RustDesk, silently setting a different password.
@@ -103,6 +111,7 @@ seal() { [ -z "$1" ] || printf 'ok:%s' "$1" | openssl enc -aes-256-cbc -pbkdf2 -
 # Encrypt first: a failure inside the heredoc below would not stop the script and would save empty secrets.
 pwenc=$(seal "$pw"); tsenc=$(seal "$tskey")
 [ -n "$pwenc" ] && { [ -z "$tskey" ] || [ -n "$tsenc" ]; } || { echo "encryption failed (is openssl installed?)" >&2; exit 1; }
+fi
 cat > "$conf.new" <<EOF
 # Made by make.sh $(date +%F). Rerun ./make.sh $name to change.
 # Blank ID_SERVER = RustDesk public servers. TAILSCALE: login | key | none
@@ -113,6 +122,7 @@ VERSION=$ver
 TAILSCALE=$ts
 HELPER=$helper
 BRAND=$brand
+ACCESS=$access
 PASSWORD_ENC=$pwenc
 TS_AUTHKEY_ENC=$tsenc
 EOF

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # RustDesk (+ Tailscale) installer for Linux and macOS.   Run:  bash <this file>
-# It asks for your computer password itself (sudo), then the unlock passphrase.
+# It asks for your computer password itself (sudo), then the unlock passphrase (not for ACCESS=click).
 # Built by build.sh: the profile below is stamped in, secrets are encrypted.
 set -euo pipefail
 [ "$(id -u)" = 0 ] || exec sudo -p 'Type the password you use to log in to this computer (nothing shows as you type), then press Enter: ' -- bash "$0" "$@"
@@ -25,19 +25,27 @@ if [ -n "$BRAND_NAME" ]; then
   printf '\033[%sm%s\033[0m\n  \033[1m%s%s\033[0m\n\033[%sm%s\033[0m\n' "$c" "$bar" "$BRAND_NAME" "${tag:+  -  $tag}" "$c" "$bar"
 fi
 echo "This sets up RustDesk so __HELPER__ can help you with this computer. It takes a few minutes."
-say "First, the unlock passphrase"
-# RD_UNLOCK in the environment skips the prompt (unattended/RMM use, run as root: sudo drops it).
-[ -n "${RD_UNLOCK:-}" ] || { read -rsp "Type the passphrase __HELPER__ gave you (nothing shows as you type), then press Enter: " RD_UNLOCK </dev/tty; echo; }
-export RD_UNLOCK
-unlock() {
-  local t; t=$(printf '%s' "$1" | openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -a -A -pass env:RD_UNLOCK 2>/dev/null) &&
-    [ "${t#ok:}" != "$t" ] && printf '%s' "${t#ok:}"
-}
-bad_pass="That passphrase didn't work. Run this again and type it carefully - capital letters matter."
-PW=$(unlock "$(get PASSWORD_ENC)") || oops "$bad_pass"
-TS_MODE=$(get TAILSCALE)
-TSKEY=; [ "$TS_MODE" != key ] || TSKEY=$(unlock "$(get TS_AUTHKEY_ENC)") || oops "$bad_pass"
-unset RD_UNLOCK   # decrypted everything we need; don't hand the passphrase to apt, curl|sh, etc.
+ACCESS=$(get ACCESS); TS_MODE=$(get TAILSCALE); TSKEY=
+if [ "$ACCESS" = click ]; then
+  # No secrets in this installer. A random password nobody knows (also replacing any older known one);
+  # it only lets us confirm the service took the settings. Connections must be accepted by a click.
+  PW=$(head -c 24 /dev/urandom | base64 | tr '+/=' xxx)
+  APPROVE=click
+else
+  say "First, the unlock passphrase"
+  # RD_UNLOCK in the environment skips the prompt (unattended/RMM use, run as root: sudo drops it).
+  [ -n "${RD_UNLOCK:-}" ] || { read -rsp "Type the passphrase __HELPER__ gave you (nothing shows as you type), then press Enter: " RD_UNLOCK </dev/tty; echo; }
+  export RD_UNLOCK
+  unlock() {
+    local t; t=$(printf '%s' "$1" | openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -a -A -pass env:RD_UNLOCK 2>/dev/null) &&
+      [ "${t#ok:}" != "$t" ] && printf '%s' "${t#ok:}"
+  }
+  bad_pass="That passphrase didn't work. Run this again and type it carefully - capital letters matter."
+  PW=$(unlock "$(get PASSWORD_ENC)") || oops "$bad_pass"
+  [ "$TS_MODE" != key ] || TSKEY=$(unlock "$(get TS_AUTHKEY_ENC)") || oops "$bad_pass"
+  unset RD_UNLOCK   # decrypted everything we need; don't hand the passphrase to apt, curl|sh, etc.
+  APPROVE=
+fi
 VER=$(get VERSION)
 OS=$(uname -s)
 # Only x86_64 packages are stamped in; refuse before changing anything.
@@ -139,8 +147,9 @@ case $out in *Done!*) ;; *)
   exit 1;; esac
 # Blank = clear, so switching to a profile with public servers or no key drops the old values. Silent = success.
 # Read each one back too: RustDesk can drop a write without saying so.
-for opt in custom-rendezvous-server:ID_SERVER relay-server:RELAY_SERVER key:KEY; do
-  k=${opt%%:*}; v=$(get "${opt#*:}")
+# approve-mode: click = only accepted by a click on this computer; blank = RustDesk's default (password or click).
+for opt in custom-rendezvous-server:ID_SERVER relay-server:RELAY_SERVER key:KEY approve-mode:; do
+  k=${opt%%:*}; if [ "$k" = approve-mode ]; then v=$APPROVE; else v=$(get "${opt#*:}"); fi
   # stdout only: its messages are println, stderr may carry GTK/loader noise
   out=$("$rd" --option "$k" "$v" 2>/dev/null) && [ -z "$out" ] && got=$("$rd" --option "$k" 2>/dev/null) && [ "$got" = "$v" ] ||
     { echo "${out:-RustDesk did not keep setting $k}" >&2; exit 1; }
@@ -163,4 +172,5 @@ echo
 printf '\033[32m%s\n  ALL DONE. Tell __HELPER__ this number:  %s\n%s\033[0m\n' "==================================================================" \
   "${ID:-(open RustDesk and read the number under 'Your ID')}" "=================================================================="
 [ "$OS" != Darwin ] || echo "One more thing on a Mac: in RustDesk, click Allow/Open System Settings on the Screen Recording and Accessibility pop-ups."
+[ "$ACCESS" != click ] || echo "When __HELPER__ connects, a RustDesk box pops up here: click Accept to let them in."
 echo "You can close this window now."

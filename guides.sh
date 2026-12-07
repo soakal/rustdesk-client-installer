@@ -11,13 +11,22 @@ conf="profiles/$1.conf"
 [ -f "$conf" ] || { echo "no $conf" >&2; exit 1; }
 val() { sed -n "s/^$1=//p" "$2" | head -1; }
 helper=$(val HELPER "$conf"); helper=${helper:-your support person}
+access=$(val ACCESS "$conf"); access=${access:-password}
 brand=$(val BRAND "$conf"); title=RustDesk
 [ -z "$brand" ] || title=$(val BRAND_NAME "brand-src/$brand/brand.conf")
 g=${2:-dist/$1/guide}; mkdir -p "$g/img"
 for os in windows linux mac; do
-  python3 - "$tool/guides/$os.md" "$helper" "$title" > "$g/$os.md" <<'PY'
+  python3 - "$tool/guides/$os.md" "$helper" "$title" "$access" > "$g/$os.md" <<'PY'
 import re, sys
-text, helper, title = open(sys.argv[1]).read(), sys.argv[2], sys.argv[3]
+text, helper, title, access = open(sys.argv[1]).read(), sys.argv[2], sys.argv[3], sys.argv[4]
+# <!--pass--> blocks are only for password profiles, <!--click--> blocks only for ACCESS=click.
+drop, keep = ("pass", "click") if access == "click" else ("click", "pass")
+text = re.sub(rf"<!--{drop}-->\n.*?<!--/{drop}-->\n?", "", text, flags=re.S)
+text = re.sub(rf"<!--/?{keep}-->\n", "", text)
+text = re.sub(r"\n{3,}", "\n\n", text).rstrip("\n") + "\n"   # a dropped block leaves an extra blank line
+# Renumber the steps left, and every "Step N" that points at one, so a dropped step leaves no gap.
+new = {old: str(i) for i, old in enumerate(re.findall(r"\*\*Step (\d+)\.", text), 1)}
+text = re.sub(r"\bStep (\d+)\b", lambda m: "Step " + new.get(m.group(1), m.group(1)), text)
 if helper != "your support person":
     text = re.sub(r"[Yy]our(\s+)support(\s+)person", lambda m: helper if m.group(0)[0] == "y" else helper[0].upper() + helper[1:], text)
 if title != "RustDesk":

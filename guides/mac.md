@@ -2,7 +2,12 @@
 
 > Not tested on a real Mac yet; screenshots still to come.
 
+<!--pass-->
 You need: the link to the file, the passphrase (told to you by phone or in person; capital letters matter), the password you use to log in to the Mac, and about 10 minutes.
+<!--/pass-->
+<!--click-->
+You need: the link to the file, the password you use to log in to the Mac, and about 10 minutes.
+<!--/click-->
 
 **Step 1. (Only if your support person told you this setup uses "Tailscale".)**
 Open the **App Store**. Search for **Tailscale**. Click **Get**, then **Open**.
@@ -31,9 +36,11 @@ It says *Type the password you use to log in to this computer*. Type it. **Nothi
 type — not even dots. That's normal.** Press **Enter**.
 This must be the main account on the Mac (the one that can install things).
 
+<!--pass-->
 **Step 6. Type the passphrase.**
 It says *Type the passphrase your support person gave you*. Type it (again nothing shows). Press **Enter**.
 
+<!--/pass-->
 **Step 7. Wait.**
 Text scrolls for a few minutes. If it says *"A web link will appear below. Send it to your support person"*: take a
 photo of the window, send it to your support person, and wait. It carries on after they open the link.
@@ -59,3 +66,8 @@ If RustDesk asks to **Quit & Reopen**, click it. If the number shown under **You
 window is different from the one in Step 8, send your support person this one.
 
 **Step 10. That's it.** Keep the Mac plugged in and awake when your support person is going to help.
+
+<!--click-->
+**When your support person connects,** a RustDesk box pops up on this computer asking whether to let
+them in. Click **Accept**. Nobody can get in without that click, so someone needs to be at the computer.
+<!--/click-->

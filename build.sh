@@ -30,7 +30,15 @@ check_brand() {
 [[ "${1:-}" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "usage: build.sh <profile>  (letters, digits, - and _)" >&2; exit 1; }
 conf="profiles/$1.conf"
 [ -f "$conf" ] || { echo "no $conf" >&2; exit 1; }
-grep -q '^PASSWORD_ENC=.' "$conf" || { echo "PASSWORD_ENC empty: run ./make.sh $1 first" >&2; exit 1; }
+# ACCESS=password (default): permanent password, unlocked by a passphrase at install.
+# ACCESS=click: no password and no passphrase; each connection must be accepted on the computer.
+access=$(val ACCESS "$conf"); access=${access:-password}
+case $access in
+  password) grep -q '^PASSWORD_ENC=.' "$conf" || { echo "PASSWORD_ENC empty: run ./make.sh $1 first" >&2; exit 1; } ;;
+  click) { ! grep -q '^PASSWORD_ENC=.' "$conf" && [ "$(val TAILSCALE "$conf")" != key ]; } ||
+           { echo "ACCESS=click: PASSWORD_ENC must be empty and TAILSCALE not key (both need a passphrase)" >&2; exit 1; } ;;
+  *) echo "ACCESS: password or click" >&2; exit 1 ;;
+esac
 mkdir -p "dist/$1"
 # HELPER= in the profile is who the installer tells people to contact (no names by default).
 helper=$(val HELPER "$conf"); helper=${helper:-your support person}; plain HELPER "$helper"
