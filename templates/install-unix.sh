@@ -139,10 +139,14 @@ if [ "$OS" = Linux ]; then
 fi
 
 say "Applying settings"
+# An embedded password may be weak, so it goes in only after every setting below is confirmed: until then a
+# random unknown one stands in, and a failure part-way never leaves it active on old (e.g. public) servers.
+PROBE=$PW
+[ "$ACCESS" != embedded ] || PROBE=$(head -c 24 /dev/urandom | base64 | tr '+/=' xxx)
 # RustDesk exits 0 even when a setting fails. Only "Done!" proves the password reached the running service,
 # so retry while it starts, and do it first so the options below also go to the service, not a stray file.
 for _ in $(seq 15); do
-  out=$("$rd" --password "$PW" 2>&1 || true)
+  out=$("$rd" --password "$PROBE" 2>&1 || true)
   case $out in *Done!*) break;; esac
   sleep 2
 done
@@ -156,15 +160,18 @@ case $out in *Done!*) ;; *)
 # (password or click). Profiles without ACCESS leave whatever this computer already has.
 opts="custom-rendezvous-server:ID_SERVER relay-server:RELAY_SERVER key:KEY"
 [ -z "$ACCESS" ] || opts="approve-mode: $opts"
+# verification-method blank = both one-time and permanent passwords work.
+[ -z "$ACCESS" ] || [ "$ACCESS" = click ] || opts="verification-method: $opts"
 for opt in $opts; do
-  k=${opt%%:*}; if [ "$k" = approve-mode ]; then v=$APPROVE; else v=$(get "${opt#*:}"); fi
+  k=${opt%%:*}; case $k in approve-mode) v=$APPROVE;; verification-method) v=;; *) v=$(get "${opt#*:}");; esac
   # stdout only: its messages are println, stderr may carry GTK/loader noise
   out=$("$rd" --option "$k" "$v" 2>/dev/null) && [ -z "$out" ] || { echo "${out:-RustDesk did not take setting $k}" >&2; exit 1; }
   # Read it back too: RustDesk can drop a write without saying so, and can lag a moment after a change.
   for _ in 1 2 3 4 5; do got=$("$rd" --option "$k" 2>/dev/null) && [ "$got" = "$v" ] && break; sleep 1; done
   [ "$got" = "$v" ] || { echo "RustDesk did not keep setting $k" >&2; exit 1; }
 done
-# Ask the service once more: if it stopped answering mid-way, the options above went to a local file instead.
+# Ask the service once more (this also sets the real password): if it stopped answering mid-way, the
+# options above went to a local file instead.
 case $("$rd" --password "$PW" 2>&1 || true) in *Done!*) ;; *) echo "RustDesk stopped answering while taking its settings." >&2; exit 1;; esac
 # The server can reject a reused ID (e.g. a reimaged PC) and RustDesk then picks a new one.
 # Linux registers once someone is logged in to a desktop, so the ID may still change after that.

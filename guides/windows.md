@@ -41,7 +41,8 @@ A box says *"The publisher could not be verified"*. Click **Run**.
 
 **Step 4. Click Yes.**
 A box asks *"Do you want to allow this app to make changes to your device?"* Click **Yes**.
-(If it asks for a password here, it's the password of the main person who uses this computer.)
+(If it asks for a password here, it needs an **administrator** account's password. On a home computer
+that's usually the main person who uses it. On a work computer it may be your IT person, so ask them.)
 
 ![Click Yes](img/win-4-yes.png)
 

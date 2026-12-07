@@ -47,7 +47,11 @@ try {
     $pw = [Convert]::ToBase64String($rb) -replace '[+/=]', 'x'
     $pass = $null
   } elseif ($mode -eq 'embedded') {
-    $pw = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($P.PASSWORD_B64))
+    # The password sits in the launcher part of the .cmd (a "rem RDPW=" line), outside this script's own text,
+    # so PowerShell's script block logging (event 4104, on by default for some scripts) never records it.
+    $m = if ($env:RDSELF) { Select-String -LiteralPath $env:RDSELF -Pattern '^rem RDPW=([A-Za-z0-9+/=]+)\s*$' | Select-Object -First 1 }
+    if (-not $m) { throw 'This setup file is incomplete. Ask __HELPER__ for a new one.' }
+    $pw = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($m.Matches[0].Groups[1].Value))
     $pass = $null
   } else {
     Say 'First, the unlock passphrase'
@@ -95,7 +99,10 @@ try {
   $pass = $null   # every secret is decrypted by now
 
   # --- RustDesk ---
-  $rdarch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64' } else { 'x86_64' }
+  # The real OS architecture, even from a 32-bit PowerShell on 64-bit Windows. RustDesk ships 64-bit only here.
+  $osarch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+  if ($osarch -notin 'AMD64', 'ARM64') { throw 'This computer runs 32-bit Windows, which this setup does not support. Tell __HELPER__.' }
+  $rdarch = if ($osarch -eq 'ARM64') { 'aarch64' } else { 'x86_64' }
   $want = if ($rdarch -eq 'aarch64') { $P.SHA_EXE_ARM64 } else { $P.SHA_EXE_X64 }
   # UPGRADE=latest: use the newest RustDesk release, checked against the SHA-256 GitHub publishes for it.
   # Any problem (offline, rate limit, odd tag, no digest) quietly keeps the version stamped in at build time.
@@ -104,15 +111,23 @@ try {
       $rel = Invoke-RestMethod -UseBasicParsing -TimeoutSec 20 -Headers @{ 'User-Agent' = 'rustdesk-client-installer' } 'https://api.github.com/repos/rustdesk/rustdesk/releases/latest'
       $tag = [string]$rel.tag_name
       $asset = @($rel.assets | Where-Object { $_.name -eq "rustdesk-$tag-$rdarch.exe" })
-      if ($tag -match '^\d+(\.\d+){1,3}$' -and $asset.Count -eq 1 -and [string]$asset[0].digest -match '^sha256:([0-9a-fA-F]{64})$' -and [version]$tag -gt [version]$ver) {
+      # Only a release out for a week (a broken day-one release usually gets replaced by then).
+      if ($tag -match '^\d+(\.\d+){1,3}$' -and $asset.Count -eq 1 -and [datetime]$rel.published_at -lt (Get-Date).AddDays(-7) -and
+          [string]$asset[0].digest -match '^sha256:([0-9a-fA-F]{64})$' -and [version]$tag -gt [version]$ver) {
         $ver = $tag; $want = $Matches[1]
       }
     } catch { }
   }
   $rd = "$env:ProgramFiles\RustDesk\rustdesk.exe"
-  # Installed version without the "+build" suffix; anything unreadable counts as "needs installing".
+  # An existing RustDesk service running from somewhere else would keep running the old copy and settings.
+  $svc = Get-CimInstance Win32_Service -Filter "Name='RustDesk'" -ErrorAction SilentlyContinue
+  if ($svc -and $svc.PathName -notlike "*$rd*") { throw "RustDesk is already installed in an unusual place ($($svc.PathName)). Tell __HELPER__." }
+  # Installed version without the "+build" suffix.
   $have = $null
-  if (Test-Path $rd) { try { $have = [version](((Get-Item $rd).VersionInfo.ProductVersion -split '\+')[0]) } catch { } }
+  if (Test-Path $rd) {
+    try { $have = [version](((Get-Item $rd).VersionInfo.ProductVersion -split '\+')[0]) }
+    catch { throw "Could not tell which RustDesk version is installed ($((Get-Item $rd).VersionInfo.ProductVersion)). Tell __HELPER__." }
+  }
   if ($have -and $have -ge [version]$ver) {
     Say "RustDesk $have is already installed and up to date - only updating its settings."
   } else {
@@ -128,12 +143,19 @@ try {
   }
   if (-not (Get-Service RustDesk -ErrorAction SilentlyContinue)) { & $rd --install-service | Out-Null; Start-Sleep 5 }
   Say 'Applying settings'
+  # An embedded password may be weak, so it goes in only after every setting below is confirmed: until then a
+  # random unknown one stands in, and a failure part-way never leaves it active on old (e.g. public) servers.
+  $probe = $pw
+  if ($mode -eq 'embedded') {
+    $rb = [byte[]]::new(24); [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($rb)
+    $probe = [Convert]::ToBase64String($rb) -replace '[+/=]', 'x'
+  }
   # RustDesk exits 0 even when a setting fails. Only "Done!" proves the password reached the running service,
   # so retry while it starts, and do it first so the options below also go to the service, not a stray file.
   for ($i = 0; $i -lt 15; $i++) {
     # .Start() returns at once; Start-Service can wait forever on a service stuck starting. The loop bounds it.
     try { (Get-Service RustDesk).Start() } catch {}   # the installer may still be registering it; retried here
-    $out = & $rd --password $pw | Out-String
+    $out = & $rd --password $probe | Out-String
     if ($out -match 'Done!') { break }
     Start-Sleep 2
   }
@@ -144,6 +166,9 @@ try {
   # (password or click). Profiles without ACCESS leave whatever this computer already has.
   $opts = [ordered]@{}
   if ($mode) { $opts['approve-mode'] = $(if ($click) { 'click' } else { '' }) }
+  # verification-method blank = both one-time and permanent passwords work (a computer set to one-time only
+  # would ignore the permanent password).
+  if ($mode -and -not $click) { $opts['verification-method'] = '' }
   $opts['custom-rendezvous-server'] = $P.ID_SERVER; $opts['relay-server'] = $P.RELAY_SERVER; $opts['key'] = $P.KEY
   foreach ($o in $opts.GetEnumerator()) {
     $out = & $rd --option $o.Key $(if ($o.Value) { $o.Value } else { '""' }) | Out-String
@@ -156,7 +181,8 @@ try {
     }
     if ($LASTEXITCODE -or $got -cne "$($o.Value)") { throw "RustDesk did not keep setting $($o.Key)" }
   }
-  # Ask the service once more: if it stopped answering mid-way, the options above went to a local file instead.
+  # Ask the service once more (this also sets the real password): if it stopped answering mid-way, the
+  # options above went to a local file instead.
   if ((& $rd --password $pw | Out-String) -notmatch 'Done!') { throw 'RustDesk stopped answering while taking its settings.' }
   # The server can reject a reused ID (e.g. a reimaged PC) and RustDesk then picks a new one,
   # so give it time to register before reporting.
@@ -185,6 +211,16 @@ try {
   Write-Host "  ALL DONE. Tell __HELPER__ this number:  $id" -ForegroundColor Green
   Write-Host '==================================================================' -ForegroundColor Green
   if ($click) { Write-Host 'When __HELPER__ connects, a RustDesk box pops up here: click Accept to let them in.' -ForegroundColor Green }
+  # This file holds the password, so it removes itself once its window is closed (deleting it while cmd.exe
+  # still reads it makes cmd print "The batch file cannot be found"). A hidden helper waits for that cmd.exe.
+  if ($mode -eq 'embedded' -and $env:RDSELF) {
+    try {
+      $cmdpid = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
+      $del = "Wait-Process -Id $cmdpid -ErrorAction SilentlyContinue; Remove-Item -LiteralPath '$($env:RDSELF -replace "'", "''")' -Force -ErrorAction SilentlyContinue"
+      Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-EncodedCommand', ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($del)))
+      Write-Host '(This setup file deletes itself when you close this window. You will not need it again.)'
+    } catch { Write-Host '(Please delete this setup file from Downloads now. You will not need it again.)' -ForegroundColor Yellow }
+  }
   Write-Host 'You can close this window now.'
 } catch {
   Write-Host ''

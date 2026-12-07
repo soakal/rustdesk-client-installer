@@ -42,20 +42,25 @@ esac
 # ACCESS=embedded: the password is NOT in the profile (profiles live in git). It comes from the environment
 # variable named by PASSWORD_ENV at build time (e.g. `secret run RD_PW_X -- ./build.sh x`) and is stored,
 # readable, inside the built installers: anyone with the file can read it. Keep those files private.
-pwline=
+pwline= pwb64=
 if [ "$access" = embedded ]; then
   pwvar=$(val PASSWORD_ENV "$conf")
   [[ "$pwvar" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "ACCESS=embedded needs PASSWORD_ENV=<environment variable name>" >&2; exit 1; }
   pwval=${!pwvar:-}
   [ ${#pwval} -ge 8 ] || { echo "\$$pwvar is unset or shorter than 8 characters" >&2; exit 1; }
   [[ "$pwval" != *[\"\\]* ]] || { echo '$'"$pwvar"': no " or \ (Windows cannot pass them to RustDesk)' >&2; exit 1; }
-  pwline="PASSWORD_B64=$(printf '%s' "$pwval" | base64 | tr -d '\n')"
+  pwb64=$(printf '%s' "$pwval" | base64 | tr -d '\n')
+  pwline="PASSWORD_B64=$pwb64"
+  # Owner-only from the first byte, including temp files and an interrupted build; old copies go first,
+  # since writing into an existing file keeps its old (maybe readable) mode.
+  umask 077
+  rm -f "dist/$1/install-unix.sh" "dist/$1/install-windows.ps1" "dist/$1/Install-RustDesk-Windows.cmd"
 fi
 upg=$(val UPGRADE "$conf"); [[ -z "$upg" || "$upg" = latest ]] || { echo "UPGRADE: blank or latest" >&2; exit 1; }
 mkdir -p "dist/$1"
 # HELPER= in the profile is who the installer tells people to contact (no names by default).
 helper=$(val HELPER "$conf"); helper=${helper:-your support person}; plain HELPER "$helper"
-ver=$(val VERSION "$conf"); [[ "$ver" =~ ^[0-9.]+$ ]] || { echo "VERSION: digits and dots only" >&2; exit 1; }
+ver=$(val VERSION "$conf"); [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "VERSION: x.y.z, e.g. 1.5.4" >&2; exit 1; }
 title=RustDesk
 win=$(mktemp) unix=$(mktemp); trap 'rm -f "$win" "$unix" "$win.sha"' EXIT
 # SHA-256 of each RustDesk download for this VERSION, as published by GitHub; the installers refuse
@@ -71,7 +76,9 @@ for key, suffix in names.items():
     if dg.startswith("sha256:"): print(f"{key}={dg[7:]}")
 ' "$ver" > "$win.sha" || { echo "could not fetch RustDesk $ver checksums from GitHub" >&2; exit 1; }
 grep -q '^SHA_EXE_X64=' "$win.sha" || { echo "no published checksums for RustDesk $ver" >&2; exit 1; }
-{ cat "$conf"; cat "$win.sha"; [ -z "$pwline" ] || echo "$pwline"; } | tee "$unix" > "$win"; rm -f "$win.sha"
+# Windows gets the embedded password in the .cmd launcher instead (outside the PowerShell text, see below).
+{ cat "$conf"; cat "$win.sha"; } | tee "$unix" > "$win"; rm -f "$win.sha"
+[ -z "$pwline" ] || echo "$pwline" >> "$unix"
 brand=$(val BRAND "$conf")
 if [ -n "$brand" ]; then
   # BRAND=<name> pulls in brand-src/<name>/brand.conf and its icon.png (shortcut/app-menu icon).
@@ -100,8 +107,12 @@ stamp "$unix" install-unix.sh "$1"
 stamp "$win" install-windows.ps1 "$1"
 chmod +x "dist/$1/install-unix.sh"
 # cmd.exe wants CRLF; the launcher's last line is the #__PS__ marker the PowerShell part is cut at.
-sed "s|__TITLE__|$title|" "$tool/templates/launcher.cmd" | cat - "dist/$1/install-windows.ps1" | sed 's/$/\r/' > "dist/$1/Install-RustDesk-Windows.cmd"
+# Embedded password: a "rem RDPW=" line in the launcher part, which the PowerShell script reads from the file at
+# run time, so it is never part of the script text PowerShell may log. The standalone .ps1 can't carry it.
+sed -e "s|__TITLE__|$title|" -e "${pwb64:+/^#__PS__\$/i rem RDPW=$pwb64}" "$tool/templates/launcher.cmd" |
+  cat - "dist/$1/install-windows.ps1" | sed 's/$/\r/' > "dist/$1/Install-RustDesk-Windows.cmd"
+[ "$access" != embedded ] || rm -f "dist/$1/install-windows.ps1"
 # Embedded-password installers carry a readable password: owner-only on disk.
-[ "$access" != embedded ] || chmod 600 "dist/$1/install-unix.sh" "dist/$1/install-windows.ps1" "dist/$1/Install-RustDesk-Windows.cmd"
+[ "$access" != embedded ] || chmod 600 "dist/$1/install-unix.sh" "dist/$1/Install-RustDesk-Windows.cmd"
 "$tool/guides.sh" "$1"
 echo "built dist/$1/ (installers + guide/)"
