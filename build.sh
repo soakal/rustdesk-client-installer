@@ -120,7 +120,8 @@ chmod +x "dist/$1/install-unix.sh"
 # install-unix.sh (root-only, 0700) and its postinst starts it in the background as RD_GUI, because it can't
 # run apt itself while dpkg holds the lock. The password is never in postinst (world-readable in dpkg's db).
 rm -f "dist/$1/Install-RustDesk-Linux.deb"
-if [ "$access" = click ] || [ "$access" = embedded ]; then
+# Only with TAILSCALE=none: a Tailscale login would wait in the background for a URL nobody sees.
+if { [ "$access" = click ] || [ "$access" = embedded ]; } && [ "$(val TAILSCALE "$conf")" = none ]; then
   command -v dpkg-deb >/dev/null || { echo "dpkg-deb needed for the Linux .deb" >&2; exit 1; }
   pkg=$(printf '%s' "${brand:-$1}" | tr 'A-Z_' 'a-z-' | tr -cd 'a-z0-9-')-remote-support
   d=$(mktemp -d); trap 'rm -f "$win" "$unix" "$win.sha"; rm -rf "$d"' EXIT
@@ -131,8 +132,7 @@ Package: $pkg
 Version: $ver+$(date -u +%Y%m%d%H%M%S)
 Architecture: amd64
 Maintainer: $title setup <noreply@localhost>
-Depends: curl, systemd
-Recommends: libnotify-bin
+Depends: curl, systemd, libnotify-bin
 Section: net
 Priority: optional
 Description: $title setup
@@ -144,8 +144,10 @@ CTL
 #!/bin/sh
 set -e
 [ "\$1" = configure ] || exit 0
-systemd-run --no-block --collect --quiet --unit="$pkg-setup-\$\$" --setenv=RD_GUI=1 --setenv=RD_PKG=$pkg /bin/bash /usr/lib/$pkg/install.sh ||
-  echo "Could not start the setup. Run: sudo bash /usr/lib/$pkg/install.sh" >&2
+# Can't start in the background: fail the install visibly instead of leaving a wrapper that did nothing.
+# By hand: sudo RD_PKG=$pkg bash /usr/lib/$pkg/install.sh
+systemd-run --no-block --collect --quiet --unit="$pkg-setup-\$\$" --setenv=RD_GUI=1 --setenv=RD_PKG=$pkg /bin/bash /usr/lib/$pkg/install.sh || {
+  echo "Could not start the setup. Run: sudo RD_PKG=$pkg bash /usr/lib/$pkg/install.sh" >&2; exit 1; }
 exit 0
 PI
   chmod 755 "$d" "$d/DEBIAN" "$d/usr" "$d/usr/lib" "$d/DEBIAN/postinst"; chmod 644 "$d/DEBIAN/control"

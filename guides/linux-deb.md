@@ -1,6 +1,6 @@
 # Setting up remote help on your Linux computer
 
-For Ubuntu, Linux Mint, Pop!_OS and similar.
+For Ubuntu, Linux Mint, Pop!_OS and similar. (Fedora and others: use the Terminal guide, `linux-terminal.md`.)
 
 Your support person sent you a small file. Opening it installs **RustDesk**, a program that lets your
 support person see your screen and fix things from their own computer, so you don't have to carry it anywhere.
@@ -44,7 +44,8 @@ The message says **Ready** with a number in it, and the RustDesk window shows th
 
 **Step 6. That's it.**
 The program is now in your list of apps. Open it any time to see your ID (it's called RustDesk inside).
-Leave the computer on, awake and logged in when your support person is going to help.
+Leave the computer on, awake and logged in when your support person is going to help. If
+`Install-RustDesk-Linux.deb` is still in your Downloads folder, delete it. You won't need it again.
 
 <!--click-->
 **When your support person connects,** a RustDesk box pops up on this computer asking whether to let

@@ -32,10 +32,10 @@ Output in `dist/family/`:
 | File | For |
 |---|---|
 | `Install-RustDesk-Windows.cmd` | Windows: the one to send. Double-click. |
-| `Install-RustDesk-Linux.deb` | Linux (Ubuntu/Mint/Debian family), `click` and `embedded` profiles only: double-click, **Install**, computer password. Its postinst runs `install-unix.sh` in the background; the result shows as a desktop notification and the RustDesk window. Needs `dpkg-deb` at build time. |
+| `Install-RustDesk-Linux.deb` | Linux (Ubuntu/Mint/Debian family), `click` and `embedded` profiles with `TAILSCALE=none` only: double-click, **Install**, computer password. Its postinst runs `install-unix.sh` in the background; the result shows as a desktop notification and the RustDesk window. Needs `dpkg-deb` at build time. |
 | `install-unix.sh` | macOS, Fedora and other Linux: `bash install-unix.sh` |
 | `install-windows.ps1` | Admins/RMM: `powershell -ExecutionPolicy Bypass -File install-windows.ps1` |
-| `guide/windows.md`, `guide/linux.md`, `guide/mac.md` | Step-by-step guides to send with it |
+| `guide/windows.md`, `guide/linux.md`, `guide/mac.md` | Step-by-step guides to send with it (with the `.deb`, `guide/linux.md` is the double-click guide and `guide/linux-terminal.md` the Terminal one) |
 
 Non-secret lines in a profile can be edited by hand, then `./build.sh family`.
 Just the guides (no passwords needed): `./guides.sh family [out-dir]`.

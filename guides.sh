@@ -16,10 +16,12 @@ brand=$(val BRAND "$conf"); title=RustDesk
 [ -z "$brand" ] || title=$(val BRAND_NAME "brand-src/$brand/brand.conf")
 g=${2:-dist/$1/guide}; mkdir -p "$g/img"
 # Click/embedded profiles also get a Linux .deb (build.sh), so their Linux guide is the double-click one.
-lin=linux; [ "$access" != click ] && [ "$access" != embedded ] || lin=linux-deb
-for os in windows linux mac; do
-  src=$os; [ "$os" != linux ] || src=$lin
-  python3 - "$tool/guides/$src.md" "$helper" "$title" "$access" > "$g/$os.md" <<'PY'
+lin=linux; { [ "$access" != click ] && [ "$access" != embedded ]; } || [ "$(val TAILSCALE "$conf")" != none ] || lin=linux-deb
+# With the .deb, linux.md is the double-click guide and linux-terminal.md the Terminal one (Fedora etc.).
+for os in windows linux mac linux-terminal; do
+  src=$os out=$os
+  case $os in linux) src=$lin ;; linux-terminal) [ "$lin" = linux-deb ] || continue; src=linux ;; esac
+  python3 - "$tool/guides/$src.md" "$helper" "$title" "$access" > "$g/$out.md" <<'PY'
 import re, sys
 text, helper, title, access = open(sys.argv[1]).read(), sys.argv[2], sys.argv[3], sys.argv[4]
 # <!--pass--> blocks are only for passphrase (password) profiles, <!--click--> blocks only for ACCESS=click.

@@ -9,11 +9,16 @@ set -euo pipefail
 umask 022   # menu entry/icon must be readable by the desktop user
 tmp=$(mktemp -d)
 # exit 3 = something the person can fix themselves (message already printed); anything else gets the banner.
-# The logged-in desktop user's uid (Linux): the first graphical session that belongs to a real user.
+# The uid of the person at the screen (Linux): the active, local, graphical session of a real user. Once
+# found it is kept (DESK_UID), so a user switch mid-run can't send the result to someone else.
+DESK_UID=
 desk_user() {
   local s
+  [ -z "$DESK_UID" ] || { echo "$DESK_UID"; return 0; }
   for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
     [ "$(loginctl show-session "$s" -p Class --value 2>/dev/null)" = user ] || continue
+    [ "$(loginctl show-session "$s" -p Active --value 2>/dev/null)" = yes ] || continue
+    [ "$(loginctl show-session "$s" -p Remote --value 2>/dev/null)" = no ] || continue
     case $(loginctl show-session "$s" -p Type --value 2>/dev/null) in x11|wayland) ;; *) continue;; esac
     loginctl show-session "$s" -p User --value; return 0
   done
@@ -31,7 +36,11 @@ MSG=
 # installed package, so this keeps "open the file again, click Install" working for a retry. RustDesk stays.
 unwrap() {
   [ -n "${RD_PKG:-}" ] || return 0
-  DEBIAN_FRONTEND=noninteractive timeout 300 apt-get -o DPkg::Lock::Timeout=240 remove -y -qq "$RD_PKG" >/dev/null 2>&1 || true
+  DEBIAN_FRONTEND=noninteractive timeout 300 apt-get -o DPkg::Lock::Timeout=240 remove -y -qq "$RD_PKG" >/dev/null 2>&1 && return 0
+  # Still locked (e.g. updates running): try again in the background in 2 minutes.
+  echo "Could not remove $RD_PKG yet; retrying in the background." >&2
+  systemd-run --on-active=120 --collect --quiet --setenv=DEBIAN_FRONTEND=noninteractive \
+    apt-get -o DPkg::Lock::Timeout=1800 remove -y -qq "$RD_PKG" >/dev/null 2>&1 || true
 }
 trap 'rc=$?; rm -rf "$tmp"; [ "$rc" = 0 ] || { [ "$rc" = 3 ] || { echo; echo "*** SOMETHING WENT WRONG. Take a photo of this window and send it to __HELPER__. ***" >&2; }; notify "Setup did not finish. ${MSG:-Something went wrong.} Tell __HELPER__."; }; unwrap' EXIT
 oops() { MSG=$*; echo "$*" >&2; exit 3; }
@@ -166,7 +175,7 @@ fi
 case $pm in
   mac) HAVE=$( [ -d /Applications/RustDesk.app ] && /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' /Applications/RustDesk.app/Contents/Info.plist 2>/dev/null || true) ;;
   apt) HAVE=$(dpkg-query -W -f='${Status} ${Version}' rustdesk 2>/dev/null | awk '$3 == "installed" {print $4}' || true) ;;
-  dnf) HAVE=$(rpm -q --qf '%{VERSION}' rustdesk 2>/dev/null || true) ;;
+  dnf) HAVE=$(rpm -q --qf '%{VERSION}' rustdesk 2>/dev/null) || HAVE= ;;   # not installed: message on stdout, exit 1
 esac
 HAVE=${HAVE%%[-+~]*}   # drop packaging suffixes like 1.5.4-1
 [ -z "$HAVE" ] || isver "$HAVE" || oops "Could not tell which RustDesk version is installed ($HAVE). Tell __HELPER__."
@@ -183,13 +192,20 @@ else
     mac)
       mnt=$(hdiutil attach "$pkg" -nobrowse | awk -F'\t' '/\/Volumes/{print $NF}')
       [ -d "$mnt/RustDesk.app" ] || { hdiutil detach "$mnt" -quiet || true; echo "The RustDesk download looks wrong." >&2; exit 1; }
-      # Stage next to the old app first, so a failed copy never leaves the Mac without RustDesk.
-      rm -rf /Applications/.RustDesk.new.app
-      cp -R "$mnt/RustDesk.app" /Applications/.RustDesk.new.app
+      # Stage next to the old app first, so a failed copy never leaves the Mac without RustDesk; keep the old one
+      # aside until the new one is in place, and put it back if the swap fails.
+      new="/Applications/.RustDesk.new.$$.app" old="/Applications/.RustDesk.old.$$.app"
+      rm -rf "$new" "$old"
+      cp -R "$mnt/RustDesk.app" "$new" || { rm -rf "$new"; hdiutil detach "$mnt" -quiet || true; echo "Could not copy RustDesk." >&2; exit 1; }
       hdiutil detach "$mnt" -quiet || true
+      [ -x "$new/Contents/MacOS/RustDesk" ] || { rm -rf "$new"; echo "The RustDesk download looks wrong." >&2; exit 1; }
       pkill -x RustDesk 2>/dev/null || true
-      rm -rf /Applications/RustDesk.app
-      mv /Applications/.RustDesk.new.app /Applications/RustDesk.app
+      if [ -e /Applications/RustDesk.app ]; then mv /Applications/RustDesk.app "$old" || { rm -rf "$new"; echo "Could not replace RustDesk (is it still open?)." >&2; exit 1; }; fi
+      if ! mv "$new" /Applications/RustDesk.app; then
+        [ ! -e "$old" ] || mv "$old" /Applications/RustDesk.app
+        rm -rf "$new"; echo "Could not replace RustDesk; the old version is back in place." >&2; exit 1
+      fi
+      rm -rf "$old"
       # Restart the background service (if installed) so it runs the new copy.
       launchctl kickstart -k system/com.carriez.RustDesk_service 2>/dev/null || true ;;
     apt)
@@ -220,6 +236,7 @@ desktop_rd() {
 if [ "$OS" = Linux ]; then
   for _ in $(seq 15); do desktop_rd && break; sleep 2; done
   desktop_rd || oops "Log in to this computer's desktop first (someone must be signed in on the screen), then run this again."
+  DESK_UID=$(desk_user)   # this person gets the settings, the notification and the RustDesk window
 fi
 
 say "Applying settings"
@@ -275,11 +292,12 @@ printf '\033[32m%s\n  ALL DONE. Tell __HELPER__ this number:  %s\n%s\033[0m\n' "
 [ "$OS" != Darwin ] || echo "One more thing on a Mac: in RustDesk, click Allow/Open System Settings on the Screen Recording and Accessibility pop-ups."
 [ "$ACCESS" != click ] || echo "When __HELPER__ connects, a RustDesk box pops up here: click Accept to let them in."
 # Embedded: this file holds the password, so it removes itself after success, like the Windows one. With RD_GUI
-# also the downloaded .deb (the desktop user's own Downloads, exact file name build.sh gives it).
+# also the downloaded .deb: only the exact name build.sh gives it, and as that user (never root's rights in
+# their home; rm on a symlink removes only the link).
 if [ "$ACCESS" = embedded ]; then
   [ ! -f "$0" ] || rm -f -- "$0"
-  if [ -n "${RD_GUI:-}" ] && uid=$(desk_user) && h=$(getent passwd "$uid" | cut -d: -f6) && [ -d "$h/Downloads" ]; then
-    rm -f -- "$h"/Downloads/Install-RustDesk-Linux*.deb
+  if [ -n "${RD_GUI:-}" ] && uid=$(desk_user) && u=$(id -nu "$uid") && h=$(getent passwd "$uid" | cut -d: -f6); then
+    timeout 10 runuser -u "$u" -- rm -f -- "$h/Downloads/Install-RustDesk-Linux.deb" 2>/dev/null || true
   fi
   [ -n "${RD_GUI:-}" ] || echo "(This setup file deleted itself. You do not need it again.)"
 fi
