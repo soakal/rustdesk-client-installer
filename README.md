@@ -34,11 +34,10 @@ Output in `dist/family/`:
 | `Install-RustDesk-Windows.cmd` | Windows: the one to send. Double-click. |
 | `Install-RustDesk-Linux.deb` | Linux (Ubuntu/Mint/Debian family), `click` and `embedded` profiles with `TAILSCALE=none` only: double-click, **Install**, computer password. Its postinst runs `install-unix.sh` in the background; the result shows as a desktop notification and the RustDesk window. Needs `dpkg-deb` at build time. |
 | `install-unix.sh` | macOS, Fedora and other Linux: `bash install-unix.sh` |
-
-Linux and Wayland: RustDesk can't reach a Wayland login screen, and each connection to a Wayland desktop needs someone to click Share. With GDM and GNOME's X11 session installed, the Linux installer sets `WaylandEnable=false` in GDM's `custom.conf` (after RustDesk took its settings; takes effect at the next restart, which the installer asks for). Undo: restore `custom.conf.before-rustdesk` (or delete `custom.conf` if `custom.conf.rustdesk-created` exists) and restart. Where GNOME has no X11 (Ubuntu 25.10+, Fedora 41+) it only warns.
-
 | `install-windows.ps1` | Admins/RMM: `powershell -ExecutionPolicy Bypass -File install-windows.ps1` |
 | `guide/windows.md`, `guide/linux.md`, `guide/mac.md` | Step-by-step guides to send with it (with the `.deb`, `guide/linux.md` is the double-click guide and `guide/linux-terminal.md` the Terminal one) |
+
+Linux and Wayland: RustDesk can't reach a Wayland login screen, and each connection to a Wayland desktop needs someone to click Share. With GDM and GNOME's X11 session installed, the Linux installer sets `WaylandEnable=false` in GDM's `custom.conf` (after RustDesk took its settings; takes effect at the next restart, which the installer asks for). Undo: restore `custom.conf.before-rustdesk` (or delete `custom.conf` if `custom.conf.rustdesk-created` exists) and restart. Where GNOME has no X11 (Ubuntu 25.10+, Fedora 41+) it only warns.
 
 Non-secret lines in a profile can be edited by hand, then `./build.sh family`.
 Just the guides (no passwords needed): `./guides.sh family [out-dir]`.

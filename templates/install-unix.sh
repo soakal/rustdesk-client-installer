@@ -142,7 +142,7 @@ wl_off() {   # stdin: GDM custom.conf; stdout: same with WaylandEnable=false in 
 wl_effective() {   # stdin: custom.conf; prints the last WaylandEnable value in [daemon] (blank = default: on)
   awk '/^[[:space:]]*\[/ { sec = ($0 ~ /^[[:space:]]*\[daemon\][[:space:]]*$/) }
     sec && /^[[:space:]]*WaylandEnable[[:space:]]*=/ { v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]*$/, "", v) }
-    END { print tolower(v) }'
+    END { print v }'   # GDM only takes lowercase true/false
 }
 wayland_now() {   # is any graphical session running Wayland right now?
   local s
@@ -151,31 +151,42 @@ wayland_now() {   # is any graphical session running Wayland right now?
   done | grep -qx wayland
 }
 wayland_fix() {
-  local conf= d new gx=
-  case $(basename "$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null)") in
-    gdm.service|gdm3.service) for d in /etc/gdm3 /etc/gdm; do [ -d "$d" ] && { conf=$d/custom.conf; break; }; done ;;
-  esac
-  if [ -z "$conf" ]; then
+  local conf= d new gx= bin
+  # Config folder of the GDM that actually runs: Debian/Ubuntu's gdm3 -> /etc/gdm3, Fedora's gdm -> /etc/gdm.
+  bin=$(systemctl show -p ExecStart --value display-manager 2>/dev/null | sed -n 's/.*path=\([^ ;]*\).*/\1/p')
+  case ${bin##*/} in gdm3) conf=/etc/gdm3/custom.conf ;; gdm) conf=/etc/gdm/custom.conf ;; esac
+  if [ -z "$conf" ] || [ ! -d "${conf%/*}" ]; then
     ! wayland_now || WAYLAND_NOTE="This computer uses Wayland: when __HELPER__ connects, someone here may need to click Share."
     return 0
   fi
-  # GNOME's own X11 session and an X server, not just any X session file (e.g. XFCE next to an X-less GNOME).
+  # This GDM must still be able to start X11 (gdm-x-session; GDM 49+ dropped it), with GNOME's own X session
+  # and an X server installed - not just any X session file (e.g. XFCE next to an X-less GNOME).
   for d in ubuntu-xorg ubuntu gnome-xorg gnome; do
     [ -f "/usr/share/xsessions/$d.desktop" ] && grep -q 'gnome-session' "/usr/share/xsessions/$d.desktop" && gx=1
   done
-  if [ -z "$gx" ] || ! { [ -x /usr/lib/xorg/Xorg ] || [ -x /usr/libexec/Xorg ] || [ -x /usr/bin/Xorg ]; }; then
+  if [ -z "$gx" ] || ! { [ -x /usr/libexec/gdm-x-session ] || [ -x /usr/lib/gdm3/gdm-x-session ] || [ -x /usr/lib/gdm/gdm-x-session ]; } ||
+     ! { [ -x /usr/lib/xorg/Xorg ] || [ -x /usr/libexec/Xorg ] || [ -x /usr/bin/Xorg ]; }; then
     WAYLAND_NOTE="This computer can only use Wayland: when __HELPER__ connects, someone here must click Share."
     return 0
   fi
-  if [ "$(cat "$conf" 2>/dev/null | wl_effective)" != false ]; then
-    # Keep the first original across retries; stage beside it and rename, so the live file is never partial.
-    if [ -f "$conf" ]; then [ -e "$conf.before-rustdesk" ] || cp -p "$conf" "$conf.before-rustdesk"
-    else : > "$conf.rustdesk-created"; fi
+  if [ -e "$conf" ] && ! cat "$conf" > "$tmp/gdm.orig"; then
+    echo "(Could not read the login screen settings; left them alone. RustDesk still works.)"; return 0
+  fi
+  [ -e "$conf" ] || : > "$tmp/gdm.orig"
+  if [ "$(wl_effective < "$tmp/gdm.orig")" != false ]; then
     new="$conf.rustdesk-new"
-    { [ ! -f "$conf" ] || cp -p "$conf" "$new"; } &&
-      { cat "$conf" 2>/dev/null || true; } | wl_off > "$tmp/gdm.conf" && cat "$tmp/gdm.conf" > "$new" &&
-      chmod 644 "$new" && mv -f "$new" "$conf" ||
-      { rm -f "$new"; echo "(Could not switch the login screen to X11; RustDesk still works.)"; return 0; }
+    # Keep the first original across retries, published only once completely copied; then stage the new file
+    # beside the live one (same metadata) and rename it in, so the live file is never partial.
+    if { [ ! -e "$conf" ] || [ -e "$conf.before-rustdesk" ] ||
+         { cp -p "$conf" "$conf.before-rustdesk.part" && mv -f "$conf.before-rustdesk.part" "$conf.before-rustdesk"; }; } &&
+       { [ -e "$conf" ] || [ -e "$conf.rustdesk-created" ] || : > "$conf.rustdesk-created"; } &&
+       { [ ! -e "$conf" ] || cp -p "$conf" "$new"; } &&
+       wl_off < "$tmp/gdm.orig" > "$tmp/gdm.conf" && cat "$tmp/gdm.conf" > "$new" &&
+       chmod 644 "$new" && mv -f "$new" "$conf"; then :
+    else
+      rm -f "$new" "$conf.before-rustdesk.part"
+      echo "(Could not switch the login screen to X11; RustDesk still works.)"; return 0
+    fi
   fi
   # Set now or earlier: a restart is still due while someone is on Wayland.
   if wayland_now; then
