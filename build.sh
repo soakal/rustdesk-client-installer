@@ -107,6 +107,9 @@ fi
 stamp() { sed -e "/^__PROFILE__\$/{r $1" -e 'd}' -e "s|__HELPER__|$helper|g" "$tool/templates/$2" > "dist/$3/$2"; }
 stamp "$unix" install-unix.sh "$1"
 stamp "$win" install-windows.ps1 "$1"
+# The embedded self-delete helper (hidden window + -EncodedCommand) only belongs in ACCESS=embedded builds:
+# EDR tools flag that pattern, so every other build leaves it out entirely.
+[ "$access" = embedded ] || sed -i '/^ *# BEGIN embedded-only/,/^ *# END embedded-only/d' "dist/$1/install-windows.ps1"
 chmod +x "dist/$1/install-unix.sh"
 # cmd.exe wants CRLF; the launcher's last line is the #__PS__ marker the PowerShell part is cut at.
 # Embedded password: a "rem RDPW=" line in the launcher part, which the PowerShell script reads from the file at

@@ -289,6 +289,7 @@ try {
   if ($click) { Write-Host 'When __HELPER__ connects, a RustDesk box pops up here: click Accept to let them in.' -ForegroundColor Green }
   # This file holds the password, so it removes itself once its window is closed (deleting it while cmd.exe
   # still reads it makes cmd print "The batch file cannot be found"). A hidden helper waits for that cmd.exe.
+  # BEGIN embedded-only (build.sh removes this block from every other ACCESS mode)
   if ($mode -eq 'embedded' -and $env:RDSELF) {
     try {
       $cmdpid = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
@@ -299,6 +300,7 @@ try {
       Write-Host '(This setup file should delete itself when you close this window. If it is still in Downloads afterwards, delete it - you will not need it again.)'
     } catch { Write-Host '(Please delete this setup file from Downloads now. You will not need it again.)' -ForegroundColor Yellow }
   }
+  # END embedded-only
   Write-Host 'You can close this window now.'
 } catch {
   Write-Host ''
