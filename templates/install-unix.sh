@@ -153,7 +153,7 @@ wayland_now() {   # is any graphical session running Wayland right now?
 wayland_fix() {
   local conf= d new gx= bin
   # Config folder of the GDM that actually runs: Debian/Ubuntu's gdm3 -> /etc/gdm3, Fedora's gdm -> /etc/gdm.
-  bin=$(systemctl show -p ExecStart --value display-manager 2>/dev/null | sed -n 's/.*path=\([^ ;]*\).*/\1/p')
+  bin=$(systemctl show -p ExecStart --value display-manager 2>/dev/null | sed -n 's/.*path=\([^ ;]*\).*/\1/p' || true)
   case ${bin##*/} in gdm3) conf=/etc/gdm3/custom.conf ;; gdm) conf=/etc/gdm/custom.conf ;; esac
   if [ -z "$conf" ] || [ ! -d "${conf%/*}" ]; then
     ! wayland_now || WAYLAND_NOTE="This computer uses Wayland: when __HELPER__ connects, someone here may need to click Share."
@@ -169,8 +169,11 @@ wayland_fix() {
     WAYLAND_NOTE="This computer can only use Wayland: when __HELPER__ connects, someone here must click Share."
     return 0
   fi
+  local fail="Could not switch the login screen to X11, so someone here may need to click Share when __HELPER__ connects."
+  # One installer at a time from here (shared staging/backup names); released when the function returns.
+  exec 9>/run/lock/rustdesk-gdm.lock && flock -w 120 9 || { WAYLAND_NOTE=$fail; echo "($fail)"; return 0; }
   if [ -e "$conf" ] && ! cat "$conf" > "$tmp/gdm.orig"; then
-    echo "(Could not read the login screen settings; left them alone. RustDesk still works.)"; return 0
+    exec 9>&-; WAYLAND_NOTE=$fail; echo "($fail)"; return 0
   fi
   [ -e "$conf" ] || : > "$tmp/gdm.orig"
   if [ "$(wl_effective < "$tmp/gdm.orig")" != false ]; then
@@ -185,9 +188,10 @@ wayland_fix() {
        chmod 644 "$new" && mv -f "$new" "$conf"; then :
     else
       rm -f "$new" "$conf.before-rustdesk.part"
-      echo "(Could not switch the login screen to X11; RustDesk still works.)"; return 0
+      exec 9>&-; WAYLAND_NOTE=$fail; echo "($fail)"; return 0
     fi
   fi
+  exec 9>&-
   # Set now or earlier: a restart is still due while someone is on Wayland.
   if wayland_now; then
     if [ "$ACCESS" = click ]; then WAYLAND_NOTE="Restart this computer once, so remote help works properly."
