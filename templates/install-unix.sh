@@ -125,6 +125,65 @@ if [ "$TS_MODE" != none ]; then
   fi
 fi
 
+# Wayland: RustDesk can't show the login screen, and every connection needs someone here to click "Share".
+# With GDM and GNOME's own X11 session installed (Ubuntu 24.04, Debian 12, Fedora <= 40...), turn Wayland off
+# at the login screen: after the next restart it works with nobody at the computer. GNOME without X11
+# (Ubuntu 25.10+, Fedora 41+) can't: say so. Other login managers (LightDM on Mint: X11 already) are left
+# alone. Runs only after RustDesk took every setting. Undo: put back custom.conf.before-rustdesk (or delete
+# custom.conf if there was none: custom.conf.rustdesk-created marks that) and restart.
+WAYLAND_NOTE=
+wl_off() {   # stdin: GDM custom.conf; stdout: same with WaylandEnable=false in [daemon]
+  awk 'function put() { if (!done) { print "WaylandEnable=false"; done = 1 } }
+    /^[[:space:]]*\[/ { if (sec) put(); sec = ($0 ~ /^[[:space:]]*\[daemon\][[:space:]]*$/) }
+    sec && /^[#;[:space:]]*WaylandEnable[[:space:]]*=/ { put(); next }
+    { print }
+    END { if (sec) put(); if (!done) { print "[daemon]"; print "WaylandEnable=false" } }'
+}
+wl_effective() {   # stdin: custom.conf; prints the last WaylandEnable value in [daemon] (blank = default: on)
+  awk '/^[[:space:]]*\[/ { sec = ($0 ~ /^[[:space:]]*\[daemon\][[:space:]]*$/) }
+    sec && /^[[:space:]]*WaylandEnable[[:space:]]*=/ { v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]*$/, "", v) }
+    END { print tolower(v) }'
+}
+wayland_now() {   # is any graphical session running Wayland right now?
+  local s
+  for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
+    loginctl show-session "$s" -p Type --value 2>/dev/null
+  done | grep -qx wayland
+}
+wayland_fix() {
+  local conf= d new gx=
+  case $(basename "$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null)") in
+    gdm.service|gdm3.service) for d in /etc/gdm3 /etc/gdm; do [ -d "$d" ] && { conf=$d/custom.conf; break; }; done ;;
+  esac
+  if [ -z "$conf" ]; then
+    ! wayland_now || WAYLAND_NOTE="This computer uses Wayland: when __HELPER__ connects, someone here may need to click Share."
+    return 0
+  fi
+  # GNOME's own X11 session and an X server, not just any X session file (e.g. XFCE next to an X-less GNOME).
+  for d in ubuntu-xorg ubuntu gnome-xorg gnome; do
+    [ -f "/usr/share/xsessions/$d.desktop" ] && grep -q 'gnome-session' "/usr/share/xsessions/$d.desktop" && gx=1
+  done
+  if [ -z "$gx" ] || ! { [ -x /usr/lib/xorg/Xorg ] || [ -x /usr/libexec/Xorg ] || [ -x /usr/bin/Xorg ]; }; then
+    WAYLAND_NOTE="This computer can only use Wayland: when __HELPER__ connects, someone here must click Share."
+    return 0
+  fi
+  if [ "$(cat "$conf" 2>/dev/null | wl_effective)" != false ]; then
+    # Keep the first original across retries; stage beside it and rename, so the live file is never partial.
+    if [ -f "$conf" ]; then [ -e "$conf.before-rustdesk" ] || cp -p "$conf" "$conf.before-rustdesk"
+    else : > "$conf.rustdesk-created"; fi
+    new="$conf.rustdesk-new"
+    { [ ! -f "$conf" ] || cp -p "$conf" "$new"; } &&
+      { cat "$conf" 2>/dev/null || true; } | wl_off > "$tmp/gdm.conf" && cat "$tmp/gdm.conf" > "$new" &&
+      chmod 644 "$new" && mv -f "$new" "$conf" ||
+      { rm -f "$new"; echo "(Could not switch the login screen to X11; RustDesk still works.)"; return 0; }
+  fi
+  # Set now or earlier: a restart is still due while someone is on Wayland.
+  if wayland_now; then
+    if [ "$ACCESS" = click ]; then WAYLAND_NOTE="Restart this computer once, so remote help works properly."
+    else WAYLAND_NOTE="Restart this computer once, so remote help works even when nobody is at it."; fi
+  fi
+}
+
 # --- RustDesk ---
 # Which package this computer needs, and the stamped (build-time) SHA-256 for it.
 if [ "$OS" = Darwin ]; then
@@ -255,38 +314,6 @@ if [ "$OS" = Darwin ] && [ ! -f "$svc" ]; then
   [ -f "$svc" ] || oops "'Install service' wasn't clicked in RustDesk. Run this again."
 fi
 
-# Wayland: RustDesk can't show the login screen, and every connection needs someone here to click "Share".
-# With GDM and an X11 session installed (Ubuntu 24.04, Debian, Fedora <= 40...), turn Wayland off at the
-# login screen: from the next restart everything works with nobody at the computer. GNOME without X11
-# (Ubuntu 25.10+) can't: say so. Other login managers (LightDM on Mint: X11 already) are left alone.
-WAYLAND_NOTE=
-wl_off() {   # stdin: GDM custom.conf; stdout: same with WaylandEnable=false in [daemon]
-  awk 'function put() { if (!done) { print "WaylandEnable=false"; done = 1 } }
-    /^[[:space:]]*\[/ { if (sec) put(); sec = ($0 ~ /^[[:space:]]*\[daemon\][[:space:]]*$/) }
-    sec && /^[#;[:space:]]*WaylandEnable[[:space:]]*=/ { put(); next }
-    { print }
-    END { if (sec) put(); if (!done) { print "[daemon]"; print "WaylandEnable=false" } }'
-}
-if [ "$OS" = Linux ]; then
-  gdmconf=
-  for f in /etc/gdm3/custom.conf /etc/gdm/custom.conf; do [ -d "${f%/*}" ] && { gdmconf=$f; break; }; done
-  if [ -n "$gdmconf" ] && readlink -f /etc/systemd/system/display-manager.service 2>/dev/null | grep -q 'gdm'; then
-    if ls /usr/share/xsessions/*.desktop >/dev/null 2>&1; then
-      if ! grep -qE '^[[:space:]]*WaylandEnable[[:space:]]*=[[:space:]]*false' "$gdmconf" 2>/dev/null; then
-        [ ! -f "$gdmconf" ] || cp -p "$gdmconf" "$gdmconf.before-rustdesk"
-        { [ -f "$gdmconf" ] && cat "$gdmconf"; } | wl_off > "$tmp/gdm.conf" && cat "$tmp/gdm.conf" > "$gdmconf" &&
-          WAYLAND_NOTE="Restart this computer once, so remote help works even when nobody is at it." ||
-          echo "(Could not switch the login screen to X11; RustDesk still works.)"
-      fi
-    else
-      WAYLAND_NOTE="This computer can only use Wayland: when __HELPER__ connects, someone here must click Share."
-    fi
-  elif for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
-         loginctl show-session "$s" -p Type --value 2>/dev/null; done | grep -qx wayland; then
-    WAYLAND_NOTE="This computer uses Wayland: when __HELPER__ connects, someone here may need to click Share."
-  fi
-fi
-
 # Linux keeps RustDesk's settings per logged-in desktop user. With nobody logged in they are accepted
 # (Done!) but lost at the next login, so wait for the desktop user's RustDesk to be running.
 # A login screen (gdm/sddm/lightdm) can run one too, so it must belong to a real desktop session's user.
@@ -336,6 +363,7 @@ done
 case $("$rd" --password "$PW" 2>&1 || true) in *Done!*) ;; *) echo "RustDesk stopped answering while taking its settings." >&2; exit 1;; esac
 # Mac upgrade: the new version took every setting, so the old copy can go.
 [ -z "$OLD_APP" ] || { rm -rf "$OLD_APP"; OLD_APP=; }
+[ "$OS" != Linux ] || wayland_fix
 # The server can reject a reused ID (e.g. a reimaged PC) and RustDesk then picks a new one.
 # Linux registers once someone is logged in to a desktop, so the ID may still change after that.
 sleep 20
