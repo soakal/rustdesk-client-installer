@@ -47,12 +47,20 @@ function Say($msg) { Write-Host ''; Write-Host "==> $msg" -ForegroundColor Cyan 
 # Output goes to its own files instead, read with sharing because a leftover process may still hold them.
 function Invoke-Rd([string[]]$RdArgs, [int]$Seconds = 30) {
   $id = [guid]::NewGuid(); $o = "$tmp\rd-$id.out"; $e = "$tmp\rd-$id.err"
-  # Windows PowerShell joins -ArgumentList without quoting: quote each one (the password has no " or \, checked).
-  $line = ($RdArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '
-  $p = Start-Process $rd -ArgumentList $line -RedirectStandardOutput $o -RedirectStandardError $e -PassThru
-  try { $null = $p.Handle } catch {}   # Windows PowerShell 5.1 loses ExitCode unless the handle is opened while it runs
+  # Not Start-Process: PowerShell module logging (event 4103, if a policy turns it on) records cmdlet
+  # arguments, and one of these is the password. A .NET start isn't logged, and each value reaches cmd.exe in
+  # an environment variable, quoted, so it is never part of any text PowerShell logs. Output goes to files
+  # through cmd, not pipes, so a process RustDesk leaves behind can't hang us.
+  $si = New-Object Diagnostics.ProcessStartInfo
+  $si.FileName = "$env:SystemRoot\System32\cmd.exe"; $si.UseShellExecute = $false; $si.CreateNoWindow = $true
+  $si.EnvironmentVariables['RDX'] = $rd; $si.EnvironmentVariables['RDO'] = $o; $si.EnvironmentVariables['RDE'] = $e
+  $parts = for ($i = 0; $i -lt $RdArgs.Count; $i++) {
+    if ($RdArgs[$i]) { $si.EnvironmentVariables["RDA$i"] = $RdArgs[$i]; "`"%RDA$i%`"" } else { '""' }   # unset %X% stays literal
+  }
+  $si.Arguments = '/d /v:off /s /c ""%RDX%" ' + ($parts -join ' ') + ' >"%RDO%" 2>"%RDE%""'
+  $p = [Diagnostics.Process]::Start($si)
   if (-not $p.WaitForExit($Seconds * 1000)) {
-    try { $p.Kill() } catch {}
+    & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $p.Id 2>&1 | Out-Null   # cmd and the rustdesk.exe under it
     $script:RdExit = -1; $script:RdErr = "RustDesk $($RdArgs[0]) did not answer within $Seconds seconds"
     return ''
   }
@@ -89,9 +97,10 @@ try {
   } elseif ($mode -eq 'embedded') {
     # The password sits in the launcher part of the .cmd (a "rem RDPW=" line), outside this script's own text,
     # so PowerShell's script block logging (event 4104, on by default for some scripts) never records it.
-    $m = if ($env:RDSELF) { Select-String -LiteralPath $env:RDSELF -Pattern '^rem RDPW=([A-Za-z0-9+/=]+)\s*$' | Select-Object -First 1 }
-    if (-not $m) { throw 'This setup file is incomplete. Ask __HELPER__ for a new one.' }
-    $pw = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($m.Matches[0].Groups[1].Value))
+    # .NET calls only: module logging (4103) records cmdlet input and output, e.g. Select-String's matched line.
+    $m = if ($env:RDSELF) { [regex]::Match([IO.File]::ReadAllText($env:RDSELF), '(?m)^rem RDPW=([A-Za-z0-9+/=]+)\s*$') }
+    if (-not ($m -and $m.Success)) { throw 'This setup file is incomplete. Ask __HELPER__ for a new one.' }
+    $pw = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($m.Groups[1].Value))
     $pass = $null
   } else {
     Say 'First, the unlock passphrase'
