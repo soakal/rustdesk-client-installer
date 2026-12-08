@@ -330,7 +330,7 @@ if [ "$ACCESS" = embedded ]; then
   if [ -n "${RD_GUI:-}" ] && uid=$(desk_user) && u=$(id -nu "$uid") && h=$(getent passwd "$uid" | cut -d: -f6); then
     timeout 10 runuser -u "$u" -- rm -f -- "$h/Downloads/Install-RustDesk-Linux.deb" 2>/dev/null || true
   fi
-  [ -n "${RD_GUI:-}" ] || echo "(This setup file deleted itself. You do not need it again.)"
+  [ -n "${RD_PKG:-}" ] || echo "(This setup file deleted itself. You do not need it again.)"
 fi
 echo "You can close this window now."
 if [ -n "${RD_GUI:-}" ]; then
