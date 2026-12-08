@@ -57,10 +57,13 @@ function Invoke-Rd([string[]]$RdArgs, [int]$Seconds = 30) {
   $parts = for ($i = 0; $i -lt $RdArgs.Count; $i++) {
     if ($RdArgs[$i]) { $si.EnvironmentVariables["RDA$i"] = $RdArgs[$i]; "`"%RDA$i%`"" } else { '""' }   # unset %X% stays literal
   }
-  $si.Arguments = '/d /v:off /s /c ""%RDX%" ' + ($parts -join ' ') + ' >"%RDO%" 2>"%RDE%""'
+  # cmd fills in every %X% when it reads the line, so the "set" commands then clear them all before rustdesk.exe
+  # starts: nothing it (or anything it launches) inherits holds the password.
+  $clear = ($si.EnvironmentVariables.Keys | Where-Object { $_ -match '^RD(X|O|E|A\d+)$' } | ForEach-Object { "set `"$_=`" & " }) -join ''
+  $si.Arguments = '/d /v:off /s /c "' + $clear + '"%RDX%" ' + ($parts -join ' ') + ' >"%RDO%" 2>"%RDE%""'
   $p = [Diagnostics.Process]::Start($si)
   if (-not $p.WaitForExit($Seconds * 1000)) {
-    & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $p.Id 2>&1 | Out-Null   # cmd and the rustdesk.exe under it
+    try { & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $p.Id 2>&1 | Out-Null } catch {}   # cmd + rustdesk.exe; best effort
     $script:RdExit = -1; $script:RdErr = "RustDesk $($RdArgs[0]) did not answer within $Seconds seconds"
     return ''
   }
