@@ -54,7 +54,7 @@ if [ "$access" = embedded ]; then
   # Owner-only from the first byte, including temp files and an interrupted build; old copies go first,
   # since writing into an existing file keeps its old (maybe readable) mode.
   umask 077
-  rm -f "dist/$1/install-unix.sh" "dist/$1/install-windows.ps1" "dist/$1/Install-RustDesk-Windows.cmd"
+  rm -f "dist/$1/install-unix.sh" "dist/$1/install-windows.ps1" "dist/$1/Install-RustDesk-Windows.cmd" "dist/$1/Install-RustDesk-Linux.deb"
 fi
 upg=$(val UPGRADE "$conf"); [[ -z "$upg" || "$upg" = latest ]] || { echo "UPGRADE: blank or latest" >&2; exit 1; }
 mkdir -p "dist/$1"
@@ -116,7 +116,43 @@ chmod +x "dist/$1/install-unix.sh"
   done < "$tool/templates/launcher.cmd"
   cat "dist/$1/install-windows.ps1"; } | sed 's/$/\r/' > "dist/$1/Install-RustDesk-Windows.cmd"
 [ "$access" != embedded ] || rm -f "dist/$1/install-windows.ps1"
+# Linux double-click package (click/embedded only: a package can't ask for a passphrase). It holds the same
+# install-unix.sh (root-only, 0700) and its postinst starts it in the background as RD_GUI, because it can't
+# run apt itself while dpkg holds the lock. The password is never in postinst (world-readable in dpkg's db).
+rm -f "dist/$1/Install-RustDesk-Linux.deb"
+if [ "$access" = click ] || [ "$access" = embedded ]; then
+  command -v dpkg-deb >/dev/null || { echo "dpkg-deb needed for the Linux .deb" >&2; exit 1; }
+  pkg=$(printf '%s' "${brand:-$1}" | tr 'A-Z_' 'a-z-' | tr -cd 'a-z0-9-')-remote-support
+  d=$(mktemp -d); trap 'rm -f "$win" "$unix" "$win.sha"; rm -rf "$d"' EXIT
+  mkdir -p "$d/DEBIAN" "$d/usr/lib/$pkg"
+  cp "dist/$1/install-unix.sh" "$d/usr/lib/$pkg/install.sh"
+  cat > "$d/DEBIAN/control" <<CTL
+Package: $pkg
+Version: $ver+$(date -u +%Y%m%d%H%M%S)
+Architecture: amd64
+Maintainer: $title setup <noreply@localhost>
+Depends: curl, systemd
+Recommends: libnotify-bin
+Section: net
+Priority: optional
+Description: $title setup
+ Sets up RustDesk remote support so $helper can help with this computer.
+ Installing this downloads and configures RustDesk, then shows this
+ computer's ID in a notification and in the RustDesk window.
+CTL
+  cat > "$d/DEBIAN/postinst" <<PI
+#!/bin/sh
+set -e
+[ "\$1" = configure ] || exit 0
+systemd-run --no-block --collect --quiet --unit="$pkg-setup-\$\$" --setenv=RD_GUI=1 --setenv=RD_PKG=$pkg /bin/bash /usr/lib/$pkg/install.sh ||
+  echo "Could not start the setup. Run: sudo bash /usr/lib/$pkg/install.sh" >&2
+exit 0
+PI
+  chmod 755 "$d" "$d/DEBIAN" "$d/usr" "$d/usr/lib" "$d/DEBIAN/postinst"; chmod 644 "$d/DEBIAN/control"
+  chmod 700 "$d/usr/lib/$pkg" "$d/usr/lib/$pkg/install.sh"
+  dpkg-deb --root-owner-group -Zxz --build "$d" "dist/$1/Install-RustDesk-Linux.deb" >/dev/null
+fi
 # Embedded-password installers carry a readable password: owner-only on disk.
-[ "$access" != embedded ] || chmod 600 "dist/$1/install-unix.sh" "dist/$1/Install-RustDesk-Windows.cmd"
+[ "$access" != embedded ] || chmod 600 "dist/$1/install-unix.sh" "dist/$1/Install-RustDesk-Windows.cmd" "dist/$1/Install-RustDesk-Linux.deb"
 "$tool/guides.sh" "$1"
 echo "built dist/$1/ (installers + guide/)"

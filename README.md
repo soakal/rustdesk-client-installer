@@ -32,7 +32,8 @@ Output in `dist/family/`:
 | File | For |
 |---|---|
 | `Install-RustDesk-Windows.cmd` | Windows: the one to send. Double-click. |
-| `install-unix.sh` | Linux and macOS: `bash install-unix.sh` |
+| `Install-RustDesk-Linux.deb` | Linux (Ubuntu/Mint/Debian family), `click` and `embedded` profiles only: double-click, **Install**, computer password. Its postinst runs `install-unix.sh` in the background; the result shows as a desktop notification and the RustDesk window. Needs `dpkg-deb` at build time. |
+| `install-unix.sh` | macOS, Fedora and other Linux: `bash install-unix.sh` |
 | `install-windows.ps1` | Admins/RMM: `powershell -ExecutionPolicy Bypass -File install-windows.ps1` |
 | `guide/windows.md`, `guide/linux.md`, `guide/mac.md` | Step-by-step guides to send with it |
 
@@ -49,8 +50,8 @@ Just the guides (no passwords needed): `./guides.sh family [out-dir]`.
 | `HELPER` | Who the installer and guides say to contact (default `your support person`) |
 | `BRAND` | Folder in `brand-src/` (blank = plain) |
 | `ACCESS` | Unset (older profiles): like `password`, and RustDesk's accept mode on the computer is left alone. `password`: connect any time with the profile's password, unlocked by the passphrase at install; sets accept mode to RustDesk's default (password or click). `click`: no password and no passphrase; each connection pops up on the computer and someone clicks **Accept** (sets accept mode to click only and replaces any old password with a random unknown one). `embedded`: password or click, no passphrase; the password is stored **readable** in the installer (see `PASSWORD_ENV`). `click` and `embedded` can't be used with `TAILSCALE=key`. Set `click`/`embedded` by editing the profile. |
-| `PASSWORD_ENV` | `ACCESS=embedded` only: name of the environment variable holding the password at build time, e.g. `secret run RD_PW_FAMILY -- ./build.sh family`. The password never goes in the profile. Anyone with the built installer can read it, so send it privately; the built files are made owner-only. The Windows `.cmd` deletes itself after a successful run (best effort); the Linux/macOS `install-unix.sh` does not, so delete it by hand. |
-| `UPGRADE` | Blank: install the profile's `VERSION`. `latest` (Windows only): at install time use the newest RustDesk release if it is newer than `VERSION`, checked against the SHA-256 GitHub publishes for it; if GitHub can't be reached, `VERSION` is used. On Windows, either way, an already-installed RustDesk that is as new or newer is left in place and only its settings and shortcut are updated (Linux/macOS always install `VERSION`). |
+| `PASSWORD_ENV` | `ACCESS=embedded` only: name of the environment variable holding the password at build time, e.g. `secret run RD_PW_FAMILY -- ./build.sh family`. The password never goes in the profile. Anyone with the built installer can read it, so send it privately; the built files are made owner-only. After a successful run the Windows `.cmd`, `install-unix.sh` and the Linux `.deb` in the user's Downloads delete themselves (best effort). |
+| `UPGRADE` | Blank: install the profile's `VERSION`. `latest`: at install time use the newest RustDesk release if it is newer than `VERSION`, at least 7 days old, and has a SHA-256 published by GitHub for that exact file; otherwise `VERSION` is used. Either way, on every OS an already-installed RustDesk that is as new or newer is left in place and only its settings (and shortcut/menu entry) are updated; an older one is upgraded. |
 | `PASSWORD_ENC`, `TS_AUTHKEY_ENC` | Written by `make.sh`. Never edit by hand. |
 
 Examples: `profiles/*.conf.example`.

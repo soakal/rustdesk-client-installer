@@ -1,14 +1,40 @@
 #!/usr/bin/env bash
 # RustDesk (+ Tailscale) installer for Linux and macOS.   Run:  bash <this file>
 # It asks for your computer password itself (sudo), then the unlock passphrase (not for ACCESS=click).
+# (The Linux .deb build.sh makes runs this from its postinst with RD_GUI=1: no Terminal, so the result goes to
+# a desktop notification and RustDesk's window opens to show the ID.)
 # Built by build.sh: the profile below is stamped in, secrets are encrypted.
 set -euo pipefail
 [ "$(id -u)" = 0 ] || exec sudo -p 'Type the password you use to log in to this computer (nothing shows as you type), then press Enter: ' -- bash "$0" "$@"
 umask 022   # menu entry/icon must be readable by the desktop user
 tmp=$(mktemp -d)
 # exit 3 = something the person can fix themselves (message already printed); anything else gets the banner.
-trap 'rc=$?; rm -rf "$tmp"; [ "$rc" = 0 ] || [ "$rc" = 3 ] || { echo; echo "*** SOMETHING WENT WRONG. Take a photo of this window and send it to __HELPER__. ***" >&2; }' EXIT
-oops() { echo "$*" >&2; exit 3; }
+# The logged-in desktop user's uid (Linux): the first graphical session that belongs to a real user.
+desk_user() {
+  local s
+  for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
+    [ "$(loginctl show-session "$s" -p Class --value 2>/dev/null)" = user ] || continue
+    case $(loginctl show-session "$s" -p Type --value 2>/dev/null) in x11|wayland) ;; *) continue;; esac
+    loginctl show-session "$s" -p User --value; return 0
+  done
+  return 1
+}
+# RD_GUI (the .deb) has no window to print to: a desktop notification for the logged-in user. Never fatal.
+notify() {
+  [ -n "${RD_GUI:-}" ] || return 0
+  local uid u; uid=$(desk_user) || return 0; u=$(id -nu "$uid" 2>/dev/null) || return 0
+  timeout 10 runuser -u "$u" -- env DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+    notify-send -u critical -a "${BRAND_NAME:-RustDesk}" -i "${BRAND:+$BRAND-support}" "${BRAND_NAME:-RustDesk}" "$1" 2>/dev/null || true
+}
+MSG=
+# RD_PKG (the .deb): remove that wrapper package at the end, success or not. App Center can't reinstall an
+# installed package, so this keeps "open the file again, click Install" working for a retry. RustDesk stays.
+unwrap() {
+  [ -n "${RD_PKG:-}" ] || return 0
+  DEBIAN_FRONTEND=noninteractive timeout 300 apt-get -o DPkg::Lock::Timeout=240 remove -y -qq "$RD_PKG" >/dev/null 2>&1 || true
+}
+trap 'rc=$?; rm -rf "$tmp"; [ "$rc" = 0 ] || { [ "$rc" = 3 ] || { echo; echo "*** SOMETHING WENT WRONG. Take a photo of this window and send it to __HELPER__. ***" >&2; }; notify "Setup did not finish. ${MSG:-Something went wrong.} Tell __HELPER__."; }; unwrap' EXIT
+oops() { MSG=$*; echo "$*" >&2; exit 3; }
 say() { echo; echo "==> $*"; }
 # Run a noisy installer step quietly; show its output only if it fails.
 quiet() { "$@" > "$tmp/log" 2>&1 || { cat "$tmp/log" >&2; return 1; }; }
@@ -80,37 +106,100 @@ if [ "$TS_MODE" != none ]; then
 fi
 
 # --- RustDesk ---
-say "Downloading and installing RustDesk (about a minute)"
-url="https://github.com/rustdesk/rustdesk/releases/download/$VER/rustdesk-$VER"
-# Refuse a download whose SHA-256 differs from the one GitHub published for this release (stamped in by build.sh).
-verify() {
-  local want got; want=$(get "$1")
-  got=$( { sha256sum "$2" 2>/dev/null || shasum -a 256 "$2"; } | cut -d' ' -f1)
-  [ -n "$want" ] && [ "$got" = "$want" ] || { echo "The RustDesk download did not pass its safety check. Try again later." >&2; exit 1; }
-}
+# Which package this computer needs, and the stamped (build-time) SHA-256 for it.
 if [ "$OS" = Darwin ]; then
   arch=$([ "$(uname -m)" = arm64 ] && echo aarch64 || echo x86_64)
-  curl -fsSL -o "$tmp/rd.dmg" "$url-$arch.dmg"
-  verify "$([ "$arch" = aarch64 ] && echo SHA_DMG_ARM64 || echo SHA_DMG_X64)" "$tmp/rd.dmg"
-  mnt=$(hdiutil attach "$tmp/rd.dmg" -nobrowse | awk -F'\t' '/\/Volumes/{print $NF}')
-  rm -rf /Applications/RustDesk.app
-  cp -R "$mnt/RustDesk.app" /Applications/
-  hdiutil detach "$mnt" -quiet
-  rd=/Applications/RustDesk.app/Contents/MacOS/RustDesk
+  suffix="$arch.dmg"; shakey=$([ "$arch" = aarch64 ] && echo SHA_DMG_ARM64 || echo SHA_DMG_X64); pm=mac
 elif command -v apt-get >/dev/null; then
-  curl -fsSL -o "$tmp/rd.deb" "$url-x86_64.deb"
-  verify SHA_DEB "$tmp/rd.deb"
-  chmod 711 "$tmp"   # apt's sandbox user must be able to reach the package
-  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a quiet apt-get install -y "$tmp/rd.deb"
-  rd=rustdesk
+  suffix="x86_64.deb"; shakey=SHA_DEB; pm=apt
 elif command -v dnf >/dev/null; then
-  curl -fsSL -o "$tmp/rd.rpm" "$url-0.x86_64.rpm"
-  verify SHA_RPM "$tmp/rd.rpm"
-  quiet dnf install -y "$tmp/rd.rpm"
-  rd=rustdesk
+  suffix="0.x86_64.rpm"; shakey=SHA_RPM; pm=dnf
 else
-  echo "unsupported OS" >&2; exit 1
+  oops "This kind of Linux isn't supported (needs apt or dnf). Tell __HELPER__."
 fi
+WANT=$(get "$shakey")
+# ver_ge A B: is version A >= version B (numbers separated by dots; works in macOS's old bash too)?
+ver_ge() {
+  local IFS=. i; local -a a b; a=($1); b=($2)
+  for i in 0 1 2 3; do
+    [ "${a[i]:-0}" -gt "${b[i]:-0}" ] && return 0
+    [ "${a[i]:-0}" -lt "${b[i]:-0}" ] && return 1
+  done
+  return 0
+}
+isver() { [[ "$1" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]]; }
+# UPGRADE=latest: the newest RustDesk release if it is newer than VERSION, out for at least 7 days, and has a
+# SHA-256 published for exactly this file. Any problem quietly keeps the stamped VERSION and its hash.
+if [ "$(get UPGRADE)" = latest ]; then
+  if curl -fsSL --max-time 20 -H 'User-Agent: rustdesk-client-installer' -o "$tmp/rel.json" \
+       https://api.github.com/repos/rustdesk/rustdesk/releases/latest 2>/dev/null; then
+    if [ "$OS" = Darwin ]; then
+      # macOS has no python3 by default; its JavaScript for Automation can read JSON.
+      cat > "$tmp/pick.js" <<'JXA'
+ObjC.import('Foundation');
+function run(argv) {
+  var r = JSON.parse($.NSString.stringWithContentsOfFileEncodingError(argv[0], $.NSUTF8StringEncoding, null).js);
+  var tag = String(r.tag_name), name = 'rustdesk-' + tag + '-' + argv[1];
+  var a = (r.assets || []).filter(function (x) { return x.name === name; });
+  var old = (Date.now() - Date.parse(r.published_at)) >= 7 * 86400000;
+  return (a.length === 1 && old && /^sha256:[0-9a-f]{64}$/.test(a[0].digest || '')) ? tag + ' ' + a[0].digest.slice(7) : '';
+}
+JXA
+      pick=$(osascript -l JavaScript "$tmp/pick.js" "$tmp/rel.json" "$suffix" 2>/dev/null || true)
+    else
+      pick=$(python3 - "$tmp/rel.json" "$suffix" 2>/dev/null <<'PY' || true
+import sys, json, re, datetime
+r = json.load(open(sys.argv[1])); tag = str(r.get("tag_name", "")); name = f"rustdesk-{tag}-{sys.argv[2]}"
+a = [x for x in r.get("assets", []) if x.get("name") == name]
+pub = datetime.datetime.fromisoformat(r["published_at"].replace("Z", "+00:00"))
+old = datetime.datetime.now(datetime.timezone.utc) - pub >= datetime.timedelta(days=7)
+d = (a[0].get("digest") or "") if len(a) == 1 else ""
+if old and re.fullmatch(r"sha256:[0-9a-f]{64}", d): print(tag, d[7:])
+PY
+)
+    fi
+    t=${pick%% *}; h=${pick#* }
+    if [ -n "$pick" ] && isver "$t" && [[ "$h" =~ ^[0-9a-f]{64}$ ]] && ! ver_ge "$VER" "$t"; then VER=$t; WANT=$h; fi
+  fi
+fi
+# What is installed now (blank = nothing).
+case $pm in
+  mac) HAVE=$( [ -d /Applications/RustDesk.app ] && /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' /Applications/RustDesk.app/Contents/Info.plist 2>/dev/null || true) ;;
+  apt) HAVE=$(dpkg-query -W -f='${Status} ${Version}' rustdesk 2>/dev/null | awk '$3 == "installed" {print $4}' || true) ;;
+  dnf) HAVE=$(rpm -q --qf '%{VERSION}' rustdesk 2>/dev/null || true) ;;
+esac
+HAVE=${HAVE%%[-+~]*}   # drop packaging suffixes like 1.5.4-1
+[ -z "$HAVE" ] || isver "$HAVE" || oops "Could not tell which RustDesk version is installed ($HAVE). Tell __HELPER__."
+if [ -n "$HAVE" ] && ver_ge "$HAVE" "$VER"; then
+  say "RustDesk $HAVE is already installed and up to date - only updating its settings."
+else
+  if [ -n "$HAVE" ]; then say "Updating RustDesk $HAVE to $VER (about a minute)"; else say "Downloading and installing RustDesk (about a minute)"; fi
+  # Refuse a download whose SHA-256 differs from the one GitHub published for this release.
+  pkg="$tmp/rd.${suffix##*.}"
+  curl -fsSL -o "$pkg" "https://github.com/rustdesk/rustdesk/releases/download/$VER/rustdesk-$VER-$suffix"
+  got=$( { sha256sum "$pkg" 2>/dev/null || shasum -a 256 "$pkg"; } | cut -d' ' -f1)
+  [ -n "$WANT" ] && [ "$got" = "$WANT" ] || { echo "The RustDesk download did not pass its safety check. Try again later." >&2; exit 1; }
+  case $pm in
+    mac)
+      mnt=$(hdiutil attach "$pkg" -nobrowse | awk -F'\t' '/\/Volumes/{print $NF}')
+      [ -d "$mnt/RustDesk.app" ] || { hdiutil detach "$mnt" -quiet || true; echo "The RustDesk download looks wrong." >&2; exit 1; }
+      # Stage next to the old app first, so a failed copy never leaves the Mac without RustDesk.
+      rm -rf /Applications/.RustDesk.new.app
+      cp -R "$mnt/RustDesk.app" /Applications/.RustDesk.new.app
+      hdiutil detach "$mnt" -quiet || true
+      pkill -x RustDesk 2>/dev/null || true
+      rm -rf /Applications/RustDesk.app
+      mv /Applications/.RustDesk.new.app /Applications/RustDesk.app
+      # Restart the background service (if installed) so it runs the new copy.
+      launchctl kickstart -k system/com.carriez.RustDesk_service 2>/dev/null || true ;;
+    apt)
+      chmod 711 "$tmp"   # apt's sandbox user must be able to reach the package
+      # Wait for another package install (e.g. the .deb that started this setup) instead of failing on the lock.
+      DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a quiet apt-get -o DPkg::Lock::Timeout=600 install -y "$pkg" ;;
+    dnf) quiet dnf install -y "$pkg" ;;
+  esac
+fi
+[ "$OS" = Darwin ] && rd=/Applications/RustDesk.app/Contents/MacOS/RustDesk || rd=rustdesk
 [ "$OS" = Darwin ] || quiet systemctl enable --now rustdesk
 # Mac: --install-service does nothing there; only the button in the app installs the service settings need.
 svc=/Library/LaunchDaemons/com.carriez.RustDesk_service.plist
@@ -125,13 +214,8 @@ fi
 # (Done!) but lost at the next login, so wait for the desktop user's RustDesk to be running.
 # A login screen (gdm/sddm/lightdm) can run one too, so it must belong to a real desktop session's user.
 desktop_rd() {
-  local s
-  for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
-    [ "$(loginctl show-session "$s" -p Class --value 2>/dev/null)" = user ] || continue
-    case $(loginctl show-session "$s" -p Type --value 2>/dev/null) in x11|wayland) ;; *) continue;; esac
-    ps -C rustdesk -o uid=,args= | awk -v u="$(loginctl show-session "$s" -p User --value)" '$1 == u && /--server/' | grep -q . && return 0
-  done
-  return 1
+  local u; u=$(desk_user) || return 1
+  ps -C rustdesk -o uid=,args= | awk -v u="$u" '$1 == u && /--server/' | grep -q .
 }
 if [ "$OS" = Linux ]; then
   for _ in $(seq 15); do desktop_rd && break; sleep 2; done
@@ -190,4 +274,19 @@ printf '\033[32m%s\n  ALL DONE. Tell __HELPER__ this number:  %s\n%s\033[0m\n' "
   "${ID:-(open RustDesk and read the number under 'Your ID')}" "=================================================================="
 [ "$OS" != Darwin ] || echo "One more thing on a Mac: in RustDesk, click Allow/Open System Settings on the Screen Recording and Accessibility pop-ups."
 [ "$ACCESS" != click ] || echo "When __HELPER__ connects, a RustDesk box pops up here: click Accept to let them in."
+# Embedded: this file holds the password, so it removes itself after success, like the Windows one. With RD_GUI
+# also the downloaded .deb (the desktop user's own Downloads, exact file name build.sh gives it).
+if [ "$ACCESS" = embedded ]; then
+  [ ! -f "$0" ] || rm -f -- "$0"
+  if [ -n "${RD_GUI:-}" ] && uid=$(desk_user) && h=$(getent passwd "$uid" | cut -d: -f6) && [ -d "$h/Downloads" ]; then
+    rm -f -- "$h"/Downloads/Install-RustDesk-Linux*.deb
+  fi
+  [ -n "${RD_GUI:-}" ] || echo "(This setup file deleted itself. You do not need it again.)"
+fi
 echo "You can close this window now."
+if [ -n "${RD_GUI:-}" ]; then
+  notify "Ready. Tell __HELPER__ this number: ${ID:-(open RustDesk and read Your ID)}"
+  # Open RustDesk on the desktop so the ID is on screen too (the user's own systemd has their display).
+  { uid=$(desk_user) && u=$(id -nu "$uid") &&
+    timeout 15 systemd-run --user --machine="$u@.host" --collect --quiet rustdesk; } >/dev/null 2>&1 || true
+fi
