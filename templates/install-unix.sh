@@ -46,7 +46,7 @@ unwrap() {
     "[ \"\$(dpkg-query -W -f='\${Version}' '$RD_PKG')\" = '$RD_PKG_VER' ] && apt-get -o DPkg::Lock::Timeout=1800 remove -y -qq '$RD_PKG=$RD_PKG_VER'" >/dev/null 2>&1 || true
 }
 LOCK= OLD_APP=
-# Mac upgrade: the previous app stays in OLD_APP until the service answers; any failure before that puts it back.
+# Mac upgrade: the previous app stays in OLD_APP until all settings are in; any failure before that puts it back.
 restore_app() {
   [ -n "$OLD_APP" ] && [ -d "$OLD_APP" ] || return 0
   rm -rf /Applications/RustDesk.app && mv "$OLD_APP" /Applications/RustDesk.app &&
@@ -234,7 +234,7 @@ else
         fi
         exit 1
       fi
-      OLD_APP=$old   # deleted only after the service answers (below); restored on any failure before that
+      OLD_APP=$old   # deleted only after every setting is in (below); restored on any failure before that
       # Restart the background service (if installed) so it runs the new copy.
       launchctl kickstart -k system/com.carriez.RustDesk_service 2>/dev/null || true ;;
     apt)
@@ -279,7 +279,7 @@ for _ in $(seq 15); do
   case $out in *Done!*) break;; esac
   sleep 2
 done
-case $out in *Done!*) [ -z "$OLD_APP" ] || { rm -rf "$OLD_APP"; OLD_APP=; } ;; *)
+case $out in *Done!*) ;; *)
   echo "$out" >&2
   [ "$OS" = Darwin ] || echo "RustDesk didn't take its settings. Run this from the desktop (not over SSH) while logged in." >&2
   exit 1;; esac
@@ -302,6 +302,8 @@ done
 # Ask the service once more (this also sets the real password): if it stopped answering mid-way, the
 # options above went to a local file instead.
 case $("$rd" --password "$PW" 2>&1 || true) in *Done!*) ;; *) echo "RustDesk stopped answering while taking its settings." >&2; exit 1;; esac
+# Mac upgrade: the new version took every setting, so the old copy can go.
+[ -z "$OLD_APP" ] || { rm -rf "$OLD_APP"; OLD_APP=; }
 # The server can reject a reused ID (e.g. a reimaged PC) and RustDesk then picks a new one.
 # Linux registers once someone is logged in to a desktop, so the ID may still change after that.
 sleep 20
@@ -324,7 +326,7 @@ printf '\033[32m%s\n  ALL DONE. Tell __HELPER__ this number:  %s\n%s\033[0m\n' "
 # their home; rm on a symlink removes only the link).
 if [ "$ACCESS" = embedded ]; then
   # (.deb: its own version-checked removal deletes the packaged copy; a newer build may share this path.)
-  [ -n "${RD_GUI:-}" ] || [ ! -f "$0" ] || rm -f -- "$0"
+  [ -n "${RD_PKG:-}" ] || [ ! -f "$0" ] || rm -f -- "$0"
   if [ -n "${RD_GUI:-}" ] && uid=$(desk_user) && u=$(id -nu "$uid") && h=$(getent passwd "$uid" | cut -d: -f6); then
     timeout 10 runuser -u "$u" -- rm -f -- "$h/Downloads/Install-RustDesk-Linux.deb" 2>/dev/null || true
   fi
