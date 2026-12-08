@@ -98,7 +98,6 @@ try {
     # $env:RD_UNLOCK skips the prompt (unattended/RMM use).
     $pass = if ($env:RD_UNLOCK) { $env:RD_UNLOCK } else { [Net.NetworkCredential]::new('', (Read-Host 'Type the passphrase __HELPER__ gave you (you will see * as you type), then press Enter' -AsSecureString)).Password }
     Remove-Item Env:RD_UNLOCK -ErrorAction SilentlyContinue   # keep it out of child processes (Tailscale, msiexec, RustDesk)
-    $pw = Unlock $P.PASSWORD_ENC $pass
   }
   # Typing is done: turn off QuickEdit, or one click in this window (title "Select ...") silently pauses the
   # install until a key is pressed. Restored in finally. No console (RMM/SYSTEM) = skipped, nothing compiled.
@@ -110,6 +109,8 @@ try {
       if ([RdCon.K32]::GetConsoleMode($qh, [ref]$qm) -and [RdCon.K32]::SetConsoleMode($qh, [uint32](($qm -band 0xFFFFFFBF) -bor 0x80))) { $qe = $qm }   # -QUICK_EDIT +EXTENDED_FLAGS
     } catch {}
   }
+  # Decrypt after QuickEdit is off: a click during the slow key derivation would otherwise pause it.
+  if ($null -ne $pass) { $pw = Unlock $P.PASSWORD_ENC $pass }
   # Windows PowerShell mangles " and \ in native arguments, which would silently set a different password.
   if ($pw -match '["\\]') { throw 'The RustDesk password contains " or \, which Windows cannot pass to RustDesk. Ask __HELPER__ for a new installer.' }
   $ver = $P.VERSION
