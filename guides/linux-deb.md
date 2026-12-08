@@ -41,6 +41,8 @@ a message pops up and the RustDesk window opens.
 **Step 5. Send your support person the number.**
 The message says **Ready** with a number in it, and the RustDesk window shows the same number under
 **Your ID**. Send that number to your support person (a text, a photo of the screen, or read it out).
+If the message also says **Restart this computer once**, restart it when you're done (it lets your
+support person get in even when nobody is at the computer).
 
 **Step 6. That's it.**
 The program is now in your list of apps. Open it any time to see your ID (it's called RustDesk inside).

@@ -63,7 +63,8 @@ Text scrolls for a few minutes. Leave it alone until it stops.
 
 **Step 7. Send your support person the number.**
 When it's finished you'll see an **ALL DONE** box with a number in it. Send that number to your support
-person (a text, a photo of the screen, or read it out). Then close the Terminal window.
+person (a text, a photo of the screen, or read it out). Then close the Terminal window. If it also says
+**Restart this computer once**, restart it when you're done.
 
 ![Finished. Send the number](img/linux-7-done.png)
 
