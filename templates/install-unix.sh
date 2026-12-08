@@ -172,7 +172,7 @@ wayland_fix() {
   local fail="Could not switch the login screen to X11, so someone here may need to click Share when __HELPER__ connects."
   # One installer at a time from here (shared staging/backup names); released when the function returns.
   # /run is root-only (unlike /run/lock), so nobody else can pre-create or redirect the lock file.
-  exec 9>/run/rustdesk-gdm.lock && flock -w 120 9 || { exec 9>&- 2>/dev/null; WAYLAND_NOTE=$fail; echo "($fail)"; return 0; }
+  exec 9>/run/rustdesk-gdm.lock && flock -w 120 9 || { exec 9>&-; WAYLAND_NOTE=$fail; echo "($fail)"; return 0; }
   if [ -e "$conf" ] && ! cat "$conf" > "$tmp/gdm.orig"; then
     exec 9>&-; WAYLAND_NOTE=$fail; echo "($fail)"; return 0
   fi
