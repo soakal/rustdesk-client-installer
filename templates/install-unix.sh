@@ -45,8 +45,15 @@ unwrap() {
   systemd-run --on-active=120 --collect --quiet --setenv=DEBIAN_FRONTEND=noninteractive /bin/sh -c \
     "[ \"\$(dpkg-query -W -f='\${Version}' '$RD_PKG')\" = '$RD_PKG_VER' ] && apt-get -o DPkg::Lock::Timeout=1800 remove -y -qq '$RD_PKG=$RD_PKG_VER'" >/dev/null 2>&1 || true
 }
-LOCK=
-trap 'rc=$?; rm -rf "$tmp"; [ -z "$LOCK" ] || rmdir "$LOCK" 2>/dev/null || true; [ "$rc" = 0 ] || { [ "$rc" = 3 ] || { echo; echo "*** SOMETHING WENT WRONG. Take a photo of this window and send it to __HELPER__. ***" >&2; }; notify "Setup did not finish. ${MSG:-Something went wrong.} Tell __HELPER__."; }; unwrap' EXIT
+LOCK= OLD_APP=
+# Mac upgrade: the previous app stays in OLD_APP until the service answers; any failure before that puts it back.
+restore_app() {
+  [ -n "$OLD_APP" ] && [ -d "$OLD_APP" ] || return 0
+  rm -rf /Applications/RustDesk.app && mv "$OLD_APP" /Applications/RustDesk.app &&
+    echo "(The previous RustDesk version was put back.)" >&2
+  launchctl kickstart -k system/com.carriez.RustDesk_service 2>/dev/null || true
+}
+trap 'rc=$?; rm -rf "$tmp"; [ "$rc" = 0 ] || restore_app; [ -z "$LOCK" ] || rmdir "$LOCK" 2>/dev/null || true; [ "$rc" = 0 ] || { [ "$rc" = 3 ] || { echo; echo "*** SOMETHING WENT WRONG. Take a photo of this window and send it to __HELPER__. ***" >&2; }; notify "Setup did not finish. ${MSG:-Something went wrong.} Tell __HELPER__."; }; unwrap' EXIT
 oops() { MSG=$*; echo "$*" >&2; exit 3; }
 say() { echo; echo "==> $*"; }
 # Run a noisy installer step quietly; show its output only if it fails.
@@ -219,10 +226,15 @@ else
       if [ -e /Applications/RustDesk.app ] || ! mv "$new" /Applications/RustDesk.app ||
          [ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' /Applications/RustDesk.app/Contents/Info.plist 2>/dev/null)" != "$VER" ]; then
         rm -rf "$new"
-        if [ -e "$old" ]; then rm -rf /Applications/RustDesk.app; mv "$old" /Applications/RustDesk.app; fi
-        echo "Could not replace RustDesk; the old version is back in place." >&2; exit 1
+        if [ -e "$old" ]; then
+          rm -rf /Applications/RustDesk.app; mv "$old" /Applications/RustDesk.app
+          echo "Could not replace RustDesk; the old version is back in place." >&2
+        else
+          rm -rf /Applications/RustDesk.app; echo "Could not install RustDesk (the copied app looks wrong)." >&2
+        fi
+        exit 1
       fi
-      rm -rf "$old"   # only once the new one is in place and reports the right version
+      OLD_APP=$old   # deleted only after the service answers (below); restored on any failure before that
       # Restart the background service (if installed) so it runs the new copy.
       launchctl kickstart -k system/com.carriez.RustDesk_service 2>/dev/null || true ;;
     apt)
@@ -267,7 +279,7 @@ for _ in $(seq 15); do
   case $out in *Done!*) break;; esac
   sleep 2
 done
-case $out in *Done!*) ;; *)
+case $out in *Done!*) [ -z "$OLD_APP" ] || { rm -rf "$OLD_APP"; OLD_APP=; } ;; *)
   echo "$out" >&2
   [ "$OS" = Darwin ] || echo "RustDesk didn't take its settings. Run this from the desktop (not over SSH) while logged in." >&2
   exit 1;; esac
@@ -311,7 +323,8 @@ printf '\033[32m%s\n  ALL DONE. Tell __HELPER__ this number:  %s\n%s\033[0m\n' "
 # also the downloaded .deb: only the exact name build.sh gives it, and as that user (never root's rights in
 # their home; rm on a symlink removes only the link).
 if [ "$ACCESS" = embedded ]; then
-  [ ! -f "$0" ] || rm -f -- "$0"
+  # (.deb: its own version-checked removal deletes the packaged copy; a newer build may share this path.)
+  [ -n "${RD_GUI:-}" ] || [ ! -f "$0" ] || rm -f -- "$0"
   if [ -n "${RD_GUI:-}" ] && uid=$(desk_user) && u=$(id -nu "$uid") && h=$(getent passwd "$uid" | cut -d: -f6); then
     timeout 10 runuser -u "$u" -- rm -f -- "$h/Downloads/Install-RustDesk-Linux.deb" 2>/dev/null || true
   fi

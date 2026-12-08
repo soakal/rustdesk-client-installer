@@ -146,9 +146,9 @@ CTL
 set -e
 [ "\$1" = configure ] || exit 0
 # Can't start in the background: fail the install visibly instead of leaving a wrapper that did nothing.
-# By hand: sudo RD_PKG=$pkg bash /usr/lib/$pkg/install.sh
+# By hand: sudo RD_PKG=$pkg RD_PKG_VER=$pver bash /usr/lib/$pkg/install.sh
 systemd-run --no-block --collect --quiet --unit="$pkg-setup-\$\$" --setenv=RD_GUI=1 --setenv=RD_PKG=$pkg --setenv=RD_PKG_VER=$pver /bin/bash /usr/lib/$pkg/install.sh || {
-  echo "Could not start the setup. Run: sudo RD_PKG=$pkg bash /usr/lib/$pkg/install.sh" >&2; exit 1; }
+  echo "Could not start the setup. Run: sudo RD_PKG=$pkg RD_PKG_VER=$pver bash /usr/lib/$pkg/install.sh" >&2; exit 1; }
 exit 0
 PI
   chmod 755 "$d" "$d/DEBIAN" "$d/usr" "$d/usr/lib" "$d/DEBIAN/postinst"; chmod 644 "$d/DEBIAN/control"
