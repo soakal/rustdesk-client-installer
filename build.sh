@@ -127,9 +127,10 @@ if { [ "$access" = click ] || [ "$access" = embedded ]; } && [ "$(val TAILSCALE 
   d=$(mktemp -d); trap 'rm -f "$win" "$unix" "$win.sha"; rm -rf "$d"' EXIT
   mkdir -p "$d/DEBIAN" "$d/usr/lib/$pkg"
   cp "dist/$1/install-unix.sh" "$d/usr/lib/$pkg/install.sh"
+  pver="$ver+$(date -u +%Y%m%d%H%M%S)"
   cat > "$d/DEBIAN/control" <<CTL
 Package: $pkg
-Version: $ver+$(date -u +%Y%m%d%H%M%S)
+Version: $pver
 Architecture: amd64
 Maintainer: $title setup <noreply@localhost>
 Depends: curl, systemd, libnotify-bin
@@ -146,7 +147,7 @@ set -e
 [ "\$1" = configure ] || exit 0
 # Can't start in the background: fail the install visibly instead of leaving a wrapper that did nothing.
 # By hand: sudo RD_PKG=$pkg bash /usr/lib/$pkg/install.sh
-systemd-run --no-block --collect --quiet --unit="$pkg-setup-\$\$" --setenv=RD_GUI=1 --setenv=RD_PKG=$pkg /bin/bash /usr/lib/$pkg/install.sh || {
+systemd-run --no-block --collect --quiet --unit="$pkg-setup-\$\$" --setenv=RD_GUI=1 --setenv=RD_PKG=$pkg --setenv=RD_PKG_VER=$pver /bin/bash /usr/lib/$pkg/install.sh || {
   echo "Could not start the setup. Run: sudo RD_PKG=$pkg bash /usr/lib/$pkg/install.sh" >&2; exit 1; }
 exit 0
 PI
@@ -155,6 +156,7 @@ PI
   dpkg-deb --root-owner-group -Zxz --build "$d" "dist/$1/Install-RustDesk-Linux.deb" >/dev/null
 fi
 # Embedded-password installers carry a readable password: owner-only on disk.
-[ "$access" != embedded ] || chmod 600 "dist/$1/install-unix.sh" "dist/$1/Install-RustDesk-Windows.cmd" "dist/$1/Install-RustDesk-Linux.deb"
+[ "$access" != embedded ] || chmod 600 "dist/$1/install-unix.sh" "dist/$1/Install-RustDesk-Windows.cmd"
+[ "$access" != embedded ] || [ ! -f "dist/$1/Install-RustDesk-Linux.deb" ] || chmod 600 "dist/$1/Install-RustDesk-Linux.deb"
 "$tool/guides.sh" "$1"
 echo "built dist/$1/ (installers + guide/)"

@@ -18,7 +18,8 @@ desk_user() {
   for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
     [ "$(loginctl show-session "$s" -p Class --value 2>/dev/null)" = user ] || continue
     [ "$(loginctl show-session "$s" -p Active --value 2>/dev/null)" = yes ] || continue
-    [ "$(loginctl show-session "$s" -p Remote --value 2>/dev/null)" = no ] || continue
+    # The .deb runs unattended: only the local screen. From Terminal, a remote desktop (xrdp) session is fine.
+    [ -z "${RD_GUI:-}" ] || [ "$(loginctl show-session "$s" -p Remote --value 2>/dev/null)" = no ] || continue
     case $(loginctl show-session "$s" -p Type --value 2>/dev/null) in x11|wayland) ;; *) continue;; esac
     loginctl show-session "$s" -p User --value; return 0
   done
@@ -34,15 +35,18 @@ notify() {
 MSG=
 # RD_PKG (the .deb): remove that wrapper package at the end, success or not. App Center can't reinstall an
 # installed package, so this keeps "open the file again, click Install" working for a retry. RustDesk stays.
+# Only this exact build (RD_PKG_VER): a newer copy installed meanwhile is left alone.
 unwrap() {
-  [ -n "${RD_PKG:-}" ] || return 0
-  DEBIAN_FRONTEND=noninteractive timeout 300 apt-get -o DPkg::Lock::Timeout=240 remove -y -qq "$RD_PKG" >/dev/null 2>&1 && return 0
-  # Still locked (e.g. updates running): try again in the background in 2 minutes.
+  [ -n "${RD_PKG:-}" ] && [ -n "${RD_PKG_VER:-}" ] || return 0
+  [ "$(dpkg-query -W -f='${Version}' "$RD_PKG" 2>/dev/null)" = "$RD_PKG_VER" ] || return 0
+  DEBIAN_FRONTEND=noninteractive timeout 300 apt-get -o DPkg::Lock::Timeout=240 remove -y -qq "$RD_PKG=$RD_PKG_VER" >/dev/null 2>&1 && return 0
+  # Still locked (e.g. updates running): try again in the background in 2 minutes, same version check.
   echo "Could not remove $RD_PKG yet; retrying in the background." >&2
-  systemd-run --on-active=120 --collect --quiet --setenv=DEBIAN_FRONTEND=noninteractive \
-    apt-get -o DPkg::Lock::Timeout=1800 remove -y -qq "$RD_PKG" >/dev/null 2>&1 || true
+  systemd-run --on-active=120 --collect --quiet --setenv=DEBIAN_FRONTEND=noninteractive /bin/sh -c \
+    "[ \"\$(dpkg-query -W -f='\${Version}' '$RD_PKG')\" = '$RD_PKG_VER' ] && apt-get -o DPkg::Lock::Timeout=1800 remove -y -qq '$RD_PKG=$RD_PKG_VER'" >/dev/null 2>&1 || true
 }
-trap 'rc=$?; rm -rf "$tmp"; [ "$rc" = 0 ] || { [ "$rc" = 3 ] || { echo; echo "*** SOMETHING WENT WRONG. Take a photo of this window and send it to __HELPER__. ***" >&2; }; notify "Setup did not finish. ${MSG:-Something went wrong.} Tell __HELPER__."; }; unwrap' EXIT
+LOCK=
+trap 'rc=$?; rm -rf "$tmp"; [ -z "$LOCK" ] || rmdir "$LOCK" 2>/dev/null || true; [ "$rc" = 0 ] || { [ "$rc" = 3 ] || { echo; echo "*** SOMETHING WENT WRONG. Take a photo of this window and send it to __HELPER__. ***" >&2; }; notify "Setup did not finish. ${MSG:-Something went wrong.} Tell __HELPER__."; }; unwrap' EXIT
 oops() { MSG=$*; echo "$*" >&2; exit 3; }
 say() { echo; echo "==> $*"; }
 # Run a noisy installer step quietly; show its output only if it fails.
@@ -172,6 +176,16 @@ PY
   fi
 fi
 # What is installed now (blank = nothing).
+if [ "$pm" = mac ]; then
+  # One setup at a time (a stale lock from a killed run expires after 30 minutes).
+  LOCK=/Applications/.RustDesk.setup.lock
+  find "$LOCK" -maxdepth 0 -mmin +30 -exec rmdir {} \; 2>/dev/null || true
+  mkdir "$LOCK" 2>/dev/null || { LOCK=; oops "Another RustDesk setup is running. Wait a few minutes, then run this again."; }
+  # An earlier run interrupted mid-swap: put its saved copy back first.
+  if [ ! -e /Applications/RustDesk.app ]; then
+    for o in /Applications/.RustDesk.old.*.app; do [ -d "$o" ] && mv "$o" /Applications/RustDesk.app && break; done
+  fi
+fi
 case $pm in
   mac) HAVE=$( [ -d /Applications/RustDesk.app ] && /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' /Applications/RustDesk.app/Contents/Info.plist 2>/dev/null || true) ;;
   apt) HAVE=$(dpkg-query -W -f='${Status} ${Version}' rustdesk 2>/dev/null | awk '$3 == "installed" {print $4}' || true) ;;
@@ -201,11 +215,14 @@ else
       [ -x "$new/Contents/MacOS/RustDesk" ] || { rm -rf "$new"; echo "The RustDesk download looks wrong." >&2; exit 1; }
       pkill -x RustDesk 2>/dev/null || true
       if [ -e /Applications/RustDesk.app ]; then mv /Applications/RustDesk.app "$old" || { rm -rf "$new"; echo "Could not replace RustDesk (is it still open?)." >&2; exit 1; }; fi
-      if ! mv "$new" /Applications/RustDesk.app; then
-        [ ! -e "$old" ] || mv "$old" /Applications/RustDesk.app
-        rm -rf "$new"; echo "Could not replace RustDesk; the old version is back in place." >&2; exit 1
+      # The name is free now (we hold the lock), so mv renames rather than moving into an existing folder.
+      if [ -e /Applications/RustDesk.app ] || ! mv "$new" /Applications/RustDesk.app ||
+         [ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' /Applications/RustDesk.app/Contents/Info.plist 2>/dev/null)" != "$VER" ]; then
+        rm -rf "$new"
+        if [ -e "$old" ]; then rm -rf /Applications/RustDesk.app; mv "$old" /Applications/RustDesk.app; fi
+        echo "Could not replace RustDesk; the old version is back in place." >&2; exit 1
       fi
-      rm -rf "$old"
+      rm -rf "$old"   # only once the new one is in place and reports the right version
       # Restart the background service (if installed) so it runs the new copy.
       launchctl kickstart -k system/com.carriez.RustDesk_service 2>/dev/null || true ;;
     apt)
@@ -231,12 +248,11 @@ fi
 # A login screen (gdm/sddm/lightdm) can run one too, so it must belong to a real desktop session's user.
 desktop_rd() {
   local u; u=$(desk_user) || return 1
-  ps -C rustdesk -o uid=,args= | awk -v u="$u" '$1 == u && /--server/' | grep -q .
+  ps -C rustdesk -o uid=,args= | awk -v u="$u" '$1 == u && /--server/' | grep -q . && DESK_UID=$u
 }
 if [ "$OS" = Linux ]; then
   for _ in $(seq 15); do desktop_rd && break; sleep 2; done
   desktop_rd || oops "Log in to this computer's desktop first (someone must be signed in on the screen), then run this again."
-  DESK_UID=$(desk_user)   # this person gets the settings, the notification and the RustDesk window
 fi
 
 say "Applying settings"
