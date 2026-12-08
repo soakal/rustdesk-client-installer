@@ -76,8 +76,10 @@ for key, suffix in names.items():
     if dg.startswith("sha256:"): print(f"{key}={dg[7:]}")
 ' "$ver" > "$win.sha" || { echo "could not fetch RustDesk $ver checksums from GitHub" >&2; exit 1; }
 grep -q '^SHA_EXE_X64=' "$win.sha" || { echo "no published checksums for RustDesk $ver" >&2; exit 1; }
+# Installer version (the tool's VERSION file) is shown in the installers and used to tag releases.
+iver=$(tr -d '\r\n' < "$tool/VERSION"); [[ "$iver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "$tool/VERSION: x.y.z" >&2; exit 1; }
 # Windows gets the embedded password in the .cmd launcher instead (outside the PowerShell text, see below).
-{ cat "$conf"; cat "$win.sha"; } | tee "$unix" > "$win"; rm -f "$win.sha"
+{ cat "$conf"; cat "$win.sha"; echo "INSTALLER_VERSION=$iver"; } | tee "$unix" > "$win"; rm -f "$win.sha"
 [ -z "$pwline" ] || echo "$pwline" >> "$unix"
 brand=$(val BRAND "$conf")
 if [ -n "$brand" ]; then
@@ -159,4 +161,4 @@ fi
 [ "$access" != embedded ] || chmod 600 "dist/$1/install-unix.sh" "dist/$1/Install-RustDesk-Windows.cmd"
 [ "$access" != embedded ] || [ ! -f "dist/$1/Install-RustDesk-Linux.deb" ] || chmod 600 "dist/$1/Install-RustDesk-Linux.deb"
 "$tool/guides.sh" "$1"
-echo "built dist/$1/ (installers + guide/)"
+echo "built dist/$1/ (installer $iver, RustDesk $ver: installers + guide/)"

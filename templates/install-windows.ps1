@@ -4,8 +4,10 @@
 #Requires -RunAsAdministrator
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-# Windows 10's PowerShell 5.1 can default to TLS 1.0/1.1, which GitHub refuses.
+# Windows PowerShell 5.1 on Server 2016 / older Win10 defaults to TLS 1.0, which GitHub refuses.
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+# A 32-bit RMM/deployment agent would see Program Files (x86); RustDesk is 64-bit.
+$pf = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
 
 $P = @'
 __PROFILE__
@@ -14,8 +16,13 @@ __PROFILE__
 # Decrypts `openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -a` output (see make.sh).
 function Unlock([string]$b64, [string]$pass) {
   $raw = [Convert]::FromBase64String($b64)
-  $kdf = [Security.Cryptography.Rfc2898DeriveBytes]::new($pass, [byte[]]$raw[8..15], 600000, [Security.Cryptography.HashAlgorithmName]::SHA256)
-  $kb = $kdf.GetBytes(48)
+  $salt = [byte[]]$raw[8..15]
+  try { $kb = [Security.Cryptography.Rfc2898DeriveBytes]::new($pass, $salt, 600000, [Security.Cryptography.HashAlgorithmName]::SHA256).GetBytes(48) }
+  catch {
+    # .NET before 4.7.2 (Server 2016, Win10 before 1803) has no SHA-256 PBKDF2: same algorithm by hand (HMACSHA256 is everywhere).
+    if (-not ('RdPbkdf2' -as [type])) { Add-Type -TypeDefinition 'public static class RdPbkdf2 { public static byte[] Derive(byte[] pw, byte[] salt, int iter, int len) { using (var h = new System.Security.Cryptography.HMACSHA256(pw)) { var o = new byte[len]; for (int b = 1; (b - 1) * 32 < len; b++) { var s = new byte[salt.Length + 4]; System.Buffer.BlockCopy(salt, 0, s, 0, salt.Length); s[salt.Length] = (byte)(b >> 24); s[salt.Length + 1] = (byte)(b >> 16); s[salt.Length + 2] = (byte)(b >> 8); s[salt.Length + 3] = (byte)b; var u = h.ComputeHash(s); var t = (byte[])u.Clone(); for (int i = 1; i < iter; i++) { u = h.ComputeHash(u); for (int j = 0; j < 32; j++) t[j] ^= u[j]; } System.Buffer.BlockCopy(t, 0, o, (b - 1) * 32, System.Math.Min(32, len - (b - 1) * 32)); } return o; } } }' }
+    $kb = [RdPbkdf2]::Derive([Text.Encoding]::UTF8.GetBytes($pass), $salt, 600000, 48)
+  }
   $aes = [Security.Cryptography.Aes]::Create()
   $aes.Key = [byte[]]$kb[0..31]; $aes.IV = [byte[]]$kb[32..47]
   $ct = [byte[]]$raw[16..($raw.Length - 1)]
@@ -25,7 +32,39 @@ function Unlock([string]$b64, [string]$pass) {
   if (-not $txt.StartsWith('ok:', [StringComparison]::Ordinal)) { throw $bad }
   $txt.Substring(3)
 }
+# FIRSTBOOT/SYSTEM runs can start before the network is fully up, so retry a few times.
+function Get-File($url, $out) {
+  for ($i = 1; ; $i++) {
+    try { Invoke-WebRequest -UseBasicParsing $url -OutFile $out; return }
+    catch { if ($i -ge 3) { throw }; Start-Sleep 10 }
+  }
+}
 function Say($msg) { Write-Host ''; Write-Host "==> $msg" -ForegroundColor Cyan }
+# Runs rustdesk.exe with a time limit and returns its stdout. Exit code -> $script:RdExit (-1 = no answer in time),
+# stderr -> $script:RdErr (kept out of the result: a warning there must not count as a setting's value).
+# Never "& $rd ... | Out-String": when RustDesk leaves a process behind (--install-service opened its window
+# under SYSTEM at FIRSTBOOT, 2026-11-17), that process keeps the output pipe open and the call never returns.
+# Output goes to its own files instead, read with sharing because a leftover process may still hold them.
+function Invoke-Rd([string[]]$RdArgs, [int]$Seconds = 30) {
+  $id = [guid]::NewGuid(); $o = "$tmp\rd-$id.out"; $e = "$tmp\rd-$id.err"
+  # Windows PowerShell joins -ArgumentList without quoting: quote each one (the password has no " or \, checked).
+  $line = ($RdArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '
+  $p = Start-Process $rd -ArgumentList $line -RedirectStandardOutput $o -RedirectStandardError $e -PassThru
+  try { $null = $p.Handle } catch {}   # Windows PowerShell 5.1 loses ExitCode unless the handle is opened while it runs
+  if (-not $p.WaitForExit($Seconds * 1000)) {
+    try { $p.Kill() } catch {}
+    $script:RdExit = -1; $script:RdErr = "RustDesk $($RdArgs[0]) did not answer within $Seconds seconds"
+    return ''
+  }
+  $script:RdExit = $p.ExitCode
+  # A file we cannot read is an error, not an empty answer ("silent = success" below would be fooled).
+  $txt = foreach ($f in $o, $e) {
+    $s = [IO.File]::Open($f, 'Open', 'Read', 'ReadWrite, Delete')
+    try { (New-Object IO.StreamReader($s)).ReadToEnd() } finally { $s.Dispose() }
+  }
+  $script:RdErr = $txt[1]
+  $txt[0]
+}
 
 $tmp = New-Item -ItemType Directory (Join-Path $env:TEMP ([guid]::NewGuid()))
 try {
@@ -35,6 +74,7 @@ try {
     Write-Host ('  ' + $P.BRAND_NAME + $(if ($P.TAGLINE) { '  -  ' + $P.TAGLINE })) -ForegroundColor White
     Write-Host $bar -ForegroundColor $P.CONSOLE_COLOR
   }
+  Write-Host "Installer $($P.INSTALLER_VERSION) - RustDesk $($P.VERSION)"
   Write-Host 'This sets up RustDesk so __HELPER__ can help you with this computer. It takes a few minutes.'
   # ACCESS: password (passphrase-locked password, also the default when unset), click (no password; each
   # connection is accepted by a click here), embedded (password stored in this file; no passphrase).
@@ -60,6 +100,16 @@ try {
     Remove-Item Env:RD_UNLOCK -ErrorAction SilentlyContinue   # keep it out of child processes (Tailscale, msiexec, RustDesk)
     $pw = Unlock $P.PASSWORD_ENC $pass
   }
+  # Typing is done: turn off QuickEdit, or one click in this window (title "Select ...") silently pauses the
+  # install until a key is pressed. Restored in finally. No console (RMM/SYSTEM) = skipped, nothing compiled.
+  $qe = $null
+  if (-not [Console]::IsInputRedirected) {
+    try {
+      Add-Type -Namespace RdCon -Name K32 -MemberDefinition '[DllImport("kernel32.dll")] public static extern System.IntPtr GetStdHandle(int h); [DllImport("kernel32.dll")] public static extern bool GetConsoleMode(System.IntPtr h, out uint m); [DllImport("kernel32.dll")] public static extern bool SetConsoleMode(System.IntPtr h, uint m);'
+      $qh = [RdCon.K32]::GetStdHandle(-10); $qm = [uint32]0
+      if ([RdCon.K32]::GetConsoleMode($qh, [ref]$qm) -and [RdCon.K32]::SetConsoleMode($qh, [uint32](($qm -band 0xFFFFFFBF) -bor 0x80))) { $qe = $qm }   # -QUICK_EDIT +EXTENDED_FLAGS
+    } catch {}
+  }
   # Windows PowerShell mangles " and \ in native arguments, which would silently set a different password.
   if ($pw -match '["\\]') { throw 'The RustDesk password contains " or \, which Windows cannot pass to RustDesk. Ask __HELPER__ for a new installer.' }
   $ver = $P.VERSION
@@ -67,18 +117,22 @@ try {
   # --- Tailscale ---
   if ($P.TAILSCALE -ne 'none') {
     Say 'Setting up the secure connection (Tailscale)'
-    $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+    $ts = "$pf\Tailscale\tailscale.exe"
     if (-not (Test-Path $ts)) {
       $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
-      Invoke-WebRequest -UseBasicParsing "https://pkgs.tailscale.com/stable/tailscale-setup-latest-$arch.msi" -OutFile "$tmp\ts.msi"
+      Get-File "https://pkgs.tailscale.com/stable/tailscale-setup-latest-$arch.msi" "$tmp\ts.msi"
       # "latest" has no fixed hash, so check it is really signed by Tailscale before running it as admin.
       $sig = Get-AuthenticodeSignature "$tmp\ts.msi"
       if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(^|, )O="?Tailscale Inc\.?"?(,|$)') { throw 'The Tailscale download did not pass its safety check. Try again later.' }
       $m = Start-Process msiexec -ArgumentList "/i `"$tmp\ts.msi`" /qn TS_NOLAUNCH=true" -Wait -PassThru
       if ($m.ExitCode -notin 0, 3010) { throw "Tailscale did not install (error $($m.ExitCode))." }
     }
+    # With 'Stop', any stderr line from tailscale (e.g. tailscaled still starting) would be fatal.
+    $ErrorActionPreference = 'Continue'
     & $ts status *> $null
-    if ($LASTEXITCODE -ne 0) {
+    $st = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($st -ne 0) {
       # tailscale writes the login link and its errors to stderr. With 'Stop', Windows PowerShell turns the first
       # stderr line into a fatal error whenever output is captured (RMM, a log file), so print it as plain text.
       $ErrorActionPreference = 'Continue'
@@ -118,8 +172,6 @@ try {
       }
     } catch { }
   }
-  # Native Program Files even from a 32-bit PowerShell (where $env:ProgramFiles is the x86 folder).
-  $pf = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
   $rd = "$pf\RustDesk\rustdesk.exe"
   # An existing RustDesk service running from somewhere else would keep running the old copy and settings.
   $svc = Get-CimInstance Win32_Service -Filter "Name='RustDesk'" -ErrorAction SilentlyContinue
@@ -134,7 +186,7 @@ try {
     Say "RustDesk $have is already installed and up to date - only updating its settings."
   } else {
     Say $(if ($have) { "Updating RustDesk $have to $ver (about a minute). A RustDesk window may pop up - leave it alone." } else { 'Downloading and installing RustDesk (about a minute). A RustDesk window may pop up - leave it alone.' })
-    Invoke-WebRequest -UseBasicParsing "https://github.com/rustdesk/rustdesk/releases/download/$ver/rustdesk-$ver-$rdarch.exe" -OutFile "$tmp\rd.exe"
+    Get-File "https://github.com/rustdesk/rustdesk/releases/download/$ver/rustdesk-$ver-$rdarch.exe" "$tmp\rd.exe"
     if (-not $want -or (Get-FileHash "$tmp\rd.exe" -Algorithm SHA256).Hash -ne $want) { throw 'The RustDesk download did not pass its safety check. Try again later.' }
     # No -Wait: the installer leaves RustDesk running, so -Wait would never return.
     Start-Process "$tmp\rd.exe" -ArgumentList '--silent-install'
@@ -143,7 +195,16 @@ try {
     for ($i = 0; $i -lt 60 -and -not (& $ok); $i++) { Start-Sleep 2 }
     if (-not (& $ok)) { throw "RustDesk $ver install did not finish in 2 minutes" }
   }
-  if (-not (Get-Service RustDesk -ErrorAction SilentlyContinue)) { & $rd --install-service | Out-Null; Start-Sleep 5 }
+  # The installer registers the service itself, a moment after rustdesk.exe shows the new version (RustDesk
+  # 1.5.1 is slower here than 1.5.0 was), so wait for it before registering it ourselves.
+  for ($i = 0; $i -lt 30 -and -not (Get-Service RustDesk -ErrorAction SilentlyContinue); $i++) { Start-Sleep 2 }
+  if (-not (Get-Service RustDesk -ErrorAction SilentlyContinue)) {
+    # Plain Start-Process, no redirection: this one leaves a process running, which must not inherit our handles.
+    $p = Start-Process $rd -ArgumentList '--install-service' -WindowStyle Hidden -PassThru
+    if (-not $p.WaitForExit(60000)) { try { $p.Kill() } catch {} }
+    for ($i = 0; $i -lt 15 -and -not (Get-Service RustDesk -ErrorAction SilentlyContinue); $i++) { Start-Sleep 2 }
+    if (-not (Get-Service RustDesk -ErrorAction SilentlyContinue)) { throw 'RustDesk installed but its service could not be registered.' }
+  }
   Say 'Applying settings'
   # An embedded password may be weak, so it goes in only after every setting below is confirmed: until then a
   # random unknown one stands in, and a failure part-way never leaves it active on old (e.g. public) servers.
@@ -157,13 +218,13 @@ try {
   for ($i = 0; $i -lt 15; $i++) {
     # .Start() returns at once; Start-Service can wait forever on a service stuck starting. The loop bounds it.
     try { (Get-Service RustDesk).Start() } catch {}   # the installer may still be registering it; retried here
-    $out = & $rd --password $probe | Out-String
+    $out = Invoke-Rd @('--password', $probe)
     if ($out -match 'Done!') { break }
     Start-Sleep 2
   }
-  if ($out -notmatch 'Done!') { throw "RustDesk did not take its settings: $out" }
+  if ($out -notmatch 'Done!') { throw "RustDesk did not take its settings: $out $script:RdErr" }
   # Blank = clear, so switching to a profile with public servers or no key drops the old values. Silent = success.
-  # '""' because Windows PowerShell drops a plain '' argument.
+  # An empty value becomes "" on the command line (Invoke-Rd quotes every argument).
   # approve-mode first: 'click' = only a click on this computer lets anyone in; blank = RustDesk's default
   # (password or click). Profiles without ACCESS leave whatever this computer already has.
   $opts = [ordered]@{}
@@ -173,24 +234,24 @@ try {
   if ($mode -and -not $click) { $opts['verification-method'] = '' }
   $opts['custom-rendezvous-server'] = $P.ID_SERVER; $opts['relay-server'] = $P.RELAY_SERVER; $opts['key'] = $P.KEY
   foreach ($o in $opts.GetEnumerator()) {
-    $out = & $rd --option $o.Key $(if ($o.Value) { $o.Value } else { '""' }) | Out-String
-    if ($LASTEXITCODE -or $out.Trim()) { throw "RustDesk did not take setting $($o.Key): $out" }
+    $out = Invoke-Rd @('--option', $o.Key, "$($o.Value)")
+    if ($script:RdExit -or $out.Trim()) { throw "RustDesk did not take setting $($o.Key): $out $script:RdErr" }
     # Read it back too: RustDesk can drop a write without saying so, and can lag a moment after a change.
     for ($r = 0; $r -lt 5; $r++) {
-      $got = (& $rd --option $o.Key | Out-String).Trim()
-      if (-not $LASTEXITCODE -and $got -ceq "$($o.Value)") { break }
+      $got = (Invoke-Rd @('--option', $o.Key)).Trim()
+      if (-not $script:RdExit -and $got -ceq "$($o.Value)") { break }
       Start-Sleep 1
     }
-    if ($LASTEXITCODE -or $got -cne "$($o.Value)") { throw "RustDesk did not keep setting $($o.Key)" }
+    if ($script:RdExit -or $got -cne "$($o.Value)") { throw "RustDesk did not keep setting $($o.Key)" }
   }
   # Ask the service once more (this also sets the real password): if it stopped answering mid-way, the
   # options above went to a local file instead.
-  if ((& $rd --password $pw | Out-String) -notmatch 'Done!') { throw 'RustDesk stopped answering while taking its settings.' }
+  if ((Invoke-Rd @('--password', $pw)) -notmatch 'Done!') { throw 'RustDesk stopped answering while taking its settings.' }
   # The server can reject a reused ID (e.g. a reimaged PC) and RustDesk then picks a new one,
   # so give it time to register before reporting.
   Start-Sleep 20
-  $id = (& $rd --get-id | Out-String).Trim()
-  if (-not $id) { $id = '(open RustDesk and read the number under "Your ID")' }
+  $id = (Invoke-Rd @('--get-id')).Trim()
+  if ($script:RdExit -or $id -notmatch '^\d+$') { $id = '(open RustDesk and read the number under "Your ID")' }
   # Branded shortcut last (RustDesk's own installer writes its shortcuts asynchronously) and never fatal.
   if ($P.ICON_B64) {
     try {
@@ -232,5 +293,8 @@ try {
   Write-Host "*** $($_.Exception.Message)" -ForegroundColor Red
   exit 1
 } finally {
-  Remove-Item $tmp -Recurse -Force
+  # QuickEdit back on so the ID above can be selected and copied.
+  if ($null -ne $qe) { try { [void][RdCon.K32]::SetConsoleMode($qh, [uint32]($qe -bor 0x80)) } catch {} }
+  # The RustDesk installer may still be running from here; a leftover temp folder must not fail the install.
+  Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
