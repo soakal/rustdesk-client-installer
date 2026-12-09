@@ -40,41 +40,41 @@ function Get-File($url, $out) {
   }
 }
 function Say($msg) { Write-Host ''; Write-Host "==> $msg" -ForegroundColor Cyan }
-# Runs rustdesk.exe with a time limit and returns its stdout. Exit code -> $script:RdExit (-1 = no answer in time),
+# Runs rustdesk.exe with a time limit and returns its stdout. Exit code -> $script:RdExit (-1 = no answer in time, -2 = output unreadable),
 # stderr -> $script:RdErr (kept out of the result: a warning there must not count as a setting's value).
 # Never "& $rd ... | Out-String": when RustDesk leaves a process behind (--install-service opened its window
 # under SYSTEM at FIRSTBOOT, 2026-11-17), that process keeps the output pipe open and the call never returns.
-# Output goes to its own files instead, read with sharing because a leftover process may still hold them.
+# So the pipes are read asynchronously with a bounded wait, and an unreadable answer counts as an error.
 function Invoke-Rd([string[]]$RdArgs, [int]$Seconds = 30) {
-  $id = [guid]::NewGuid(); $o = "$tmp\rd-$id.out"; $e = "$tmp\rd-$id.err"
-  # Not Start-Process: PowerShell module logging (event 4103, if a policy turns it on) records cmdlet
-  # arguments, and one of these is the password. A .NET start isn't logged, and each value reaches cmd.exe in
-  # an environment variable, quoted, so it is never part of any text PowerShell logs. Output goes to files
-  # through cmd, not pipes, so a process RustDesk leaves behind can't hang us.
-  $si = New-Object Diagnostics.ProcessStartInfo
-  $si.FileName = "$env:SystemRoot\System32\cmd.exe"; $si.UseShellExecute = $false; $si.CreateNoWindow = $true
-  $si.EnvironmentVariables['RDX'] = $rd; $si.EnvironmentVariables['RDO'] = $o; $si.EnvironmentVariables['RDE'] = $e
-  $parts = for ($i = 0; $i -lt $RdArgs.Count; $i++) {
-    if ($RdArgs[$i]) { $si.EnvironmentVariables["RDA$i"] = $RdArgs[$i]; "`"%RDA$i%`"" } else { '""' }   # unset %X% stays literal
-  }
-  # cmd fills in every %X% when it reads the line, so the "set" commands then clear them all before rustdesk.exe
-  # starts: nothing it (or anything it launches) inherits holds the password.
-  $clear = ($si.EnvironmentVariables.Keys | Where-Object { $_ -match '^RD(X|O|E|A\d+)$' } | ForEach-Object { "set `"$_=`" & " }) -join ''
-  $si.Arguments = '/d /v:off /s /c "' + $clear + '"%RDX%" ' + ($parts -join ' ') + ' >"%RDO%" 2>"%RDE%""'
+  # rustdesk.exe started directly (no cmd.exe or env-var indirection, which EDR reads as obfuscation; S1 flagged
+  # it on LAPT-082 2026-12-09). Not Start-Process: PowerShell module logging (event 4103) records cmdlet
+  # arguments, and one is the password; a .NET start isn't logged. The password is still on rustdesk.exe's own
+  # command line (RustDesk has no other way to take it), as it was before.
+  $si = New-Object Diagnostics.ProcessStartInfo $rd
+  $si.UseShellExecute = $false; $si.CreateNoWindow = $true
+  $si.RedirectStandardOutput = $true; $si.RedirectStandardError = $true
+  $si.Arguments = ($RdArgs | ForEach-Object {
+    if ("$_" -match '"') { throw 'A RustDesk setting contains a double quote; not supported.' }
+    '"' + ("$_" -replace '(\\+)\z', '$1$1') + '"'   # trailing backslashes doubled so they can't escape the closing quote
+  }) -join ' '
   $p = [Diagnostics.Process]::Start($si)
+  # Async reads, bounded below: a process RustDesk leaves behind (--install-service under SYSTEM, 2026-11-17)
+  # can hold the pipes open, and a plain ReadToEnd would then never return.
+  $ro = $p.StandardOutput.ReadToEndAsync(); $re = $p.StandardError.ReadToEndAsync()
   if (-not $p.WaitForExit($Seconds * 1000)) {
-    try { & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $p.Id 2>&1 | Out-Null } catch {}   # cmd + rustdesk.exe; best effort
+    try { & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $p.Id 2>&1 | Out-Null } catch {}   # best effort
     $script:RdExit = -1; $script:RdErr = "RustDesk $($RdArgs[0]) did not answer within $Seconds seconds"
     return ''
   }
   $script:RdExit = $p.ExitCode
-  # A file we cannot read is an error, not an empty answer ("silent = success" below would be fooled).
-  $txt = foreach ($f in $o, $e) {
-    $s = [IO.File]::Open($f, 'Open', 'Read', 'ReadWrite, Delete')
-    try { (New-Object IO.StreamReader($s)).ReadToEnd() } finally { $s.Dispose() }
+  # Output still held open by a leftover process = an error, not an empty answer ("silent = success" below).
+  if (-not ([Threading.Tasks.Task]::WaitAll(@($ro, $re), 5000))) {
+    if (-not $script:RdExit) { $script:RdExit = -2 }
+    $script:RdErr = "RustDesk $($RdArgs[0]) output could not be read"
+    return ''
   }
-  $script:RdErr = $txt[1]
-  $txt[0]
+  $script:RdErr = $re.Result
+  $ro.Result
 }
 
 $tmp = New-Item -ItemType Directory (Join-Path $env:TEMP ([guid]::NewGuid()))
@@ -123,7 +123,7 @@ try {
   }
   # Decrypt after QuickEdit is off: a click during the slow key derivation would otherwise pause it.
   if ($null -ne $pass) { $pw = Unlock $P.PASSWORD_ENC $pass }
-  # Windows PowerShell mangles " and \ in native arguments, which would silently set a different password.
+  # A " or \ could not be passed to rustdesk.exe reliably (it would silently set a different password).
   if ($pw -match '["\\]') { throw 'The RustDesk password contains " or \, which Windows cannot pass to RustDesk. Ask __HELPER__ for a new installer.' }
   $ver = $P.VERSION
 
